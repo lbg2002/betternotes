@@ -196,3 +196,21 @@ def get_plain_text(json_str) -> str:
         return '\n'.join(lines)
     except (json.JSONDecodeError, TypeError):
         return json_str
+
+
+def append_plain_line_to_serialized(content: str, line: str) -> str:
+    clean_line = line.strip()
+    if not clean_line:
+        return content
+
+    def paragraph(text):
+        return {'type': 'paragraph', 'runs': [{'text': text, 'tags': []}]}
+
+    try:
+        data = json.loads(content)
+    except (ValueError, TypeError):
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get('blocks'), list):
+        data = {'blocks': [paragraph(text) for text in content.split('\n')] if content else []}
+    data['blocks'].append(paragraph(clean_line))
+    return json.dumps(data, ensure_ascii=False)

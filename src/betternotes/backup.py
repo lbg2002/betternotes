@@ -19,6 +19,7 @@ def make_archive(store):
             'content': note.content,
             'color': note.color,
             'kind': note.kind,
+            'pinned': bool(note.pinned),
             'created_at': note.created_at,
             'updated_at': note.updated_at,
             'trashed_at': note.trashed_at,
@@ -56,6 +57,9 @@ def restore_archive(store, archive):
             raise ValueError('Unknown note color')
         if kind not in ('note', 'plan'):
             raise ValueError('Unknown note type')
+        pinned = raw.get('pinned', False)
+        if not isinstance(pinned, bool):
+            raise ValueError('Invalid pinned state')
         tags = raw.get('tags', [])
         if not isinstance(tags, list) or len(tags) > 100 or any(
             not isinstance(tag, str) or len(tag) > 255 for tag in tags
@@ -68,17 +72,17 @@ def restore_archive(store, archive):
         if trashed is not None and not isinstance(trashed, str):
             raise ValueError('Invalid trash timestamp')
         validated.append((uid, title, content, color, kind, raw['created_at'],
-                          raw['updated_at'], trashed, tags))
+                          raw['updated_at'], trashed, tags, pinned))
     connection = store._db
     inserted = 0
     try:
         connection.execute('BEGIN IMMEDIATE')
-        for uid, title, content, color, kind, created, updated, trashed, tags in validated:
+        for uid, title, content, color, kind, created, updated, trashed, tags, pinned in validated:
             cursor = connection.execute(
                 'INSERT OR IGNORE INTO notes '
-                '(id, title, content, color, kind, created_at, updated_at, trashed_at) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                (uid, title, content, color, kind, created, updated, trashed)
+                '(id, title, content, color, kind, created_at, updated_at, trashed_at, pinned) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                (uid, title, content, color, kind, created, updated, trashed, int(pinned))
             )
             if cursor.rowcount == 0:
                 continue

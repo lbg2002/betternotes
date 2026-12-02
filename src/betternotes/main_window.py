@@ -17,9 +17,11 @@ class MainWindow(Adw.ApplicationWindow):
         super().__init__(**kwargs)
         self._app = self.get_application()
         self._current_tag_filter = None
+        self._kind_filter = 'all'
         self._search_query = ''
         self._showing_trash = False
         self._search_timeout_id = None
+        self._kind_buttons = {}
 
         # Selection mode state
         self._selection_mode = False
@@ -101,6 +103,37 @@ class MainWindow(Adw.ApplicationWindow):
 
         # Notes page
         notes_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+
+        # Kind filter bar (All / Sticky Notes / Plans)
+        kind_bar = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=6,
+        )
+        kind_bar.add_css_class('kind-filter-bar')
+        kind_bar.set_margin_start(14)
+        kind_bar.set_margin_end(14)
+        kind_bar.set_margin_top(10)
+        kind_bar.set_margin_bottom(2)
+
+        kind_specs = [
+            ('all', 'view-grid-symbolic', _('All')),
+            ('note', 'document-edit-symbolic', _('Sticky Notes')),
+            ('plan', 'view-list-symbolic', _('Plans')),
+        ]
+        for kind_key, icon_name, label_text in kind_specs:
+            btn = Gtk.ToggleButton()
+            btn.add_css_class('filter-pill')
+            btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+            btn_box.append(Gtk.Image.new_from_icon_name(icon_name))
+            lbl = Gtk.Label(label=label_text)
+            btn_box.append(lbl)
+            btn.set_child(btn_box)
+            btn.set_active(kind_key == 'all')
+            btn.connect('toggled', self._on_kind_filter_toggled, kind_key)
+            self._kind_buttons[kind_key] = (btn, lbl, label_text)
+            kind_bar.append(btn)
+        self._kind_bar = kind_bar
+        notes_page.append(kind_bar)
 
         # Tag filter bar
         tag_scroll = Gtk.ScrolledWindow(
@@ -539,11 +572,17 @@ class MainWindow(Adw.ApplicationWindow):
 
         # Get notes
         if self._search_query:
-            notes = self._app.store.search_notes(self._search_query)
+            all_notes = self._app.store.search_notes(self._search_query)
         elif self._current_tag_filter:
-            notes = self._app.store.get_notes_by_tag(self._current_tag_filter)
+            all_notes = self._app.store.get_notes_by_tag(self._current_tag_filter)
         else:
-            notes = self._app.store.get_all_notes()
+            all_notes = self._app.store.get_all_notes()
+
+        self._update_kind_counts(all_notes)
+        if self._kind_filter in ('note', 'plan'):
+            notes = [n for n in all_notes if n.kind == self._kind_filter]
+        else:
+            notes = all_notes
 
         if not notes:
             self._notes_stack.set_visible_child_name('empty')
@@ -556,6 +595,8 @@ class MainWindow(Adw.ApplicationWindow):
             card.connect('activated', self._on_card_activated_or_select)
             card.connect('long-pressed', self._on_card_long_pressed)
             card.connect('trash-requested', self._on_note_trash_requested)
+            card.connect('pin-requested', self._on_note_pin_requested)
+            card.connect('island-requested', self._on_note_island_requested)
             if self._selection_mode and note.id in self._selected_ids:
                 card.selected = True
             existing_ids.add(note.id)
@@ -682,6 +723,38 @@ class MainWindow(Adw.ApplicationWindow):
             self._refresh_tags()
             self._refresh_notes()
 
+    def _on_kind_filter_toggled(self, btn, kind_key):
+        if btn.get_active():
+            self._kind_filter = kind_key
+            for key, (other_btn, _lbl, _text) in self._kind_buttons.items():
+                if key != kind_key and other_btn.get_active():
+                    other_btn.set_active(False)
+            self._refresh_notes()
+        elif self._kind_filter == kind_key:
+            btn.set_active(True)
+
+    def _update_kind_counts(self, notes):
+        counts = {
+            'all': len(notes),
+            'note': sum(1 for n in notes if n.kind == 'note'),
+            'plan': sum(1 for n in notes if n.kind == 'plan'),
+        }
+        for key, (_btn, lbl, base_text) in self._kind_buttons.items():
+            c = counts[key]
+            lbl.set_label(f'{base_text} ({c})' if c else base_text)
+
+    def _on_note_pin_requested(self, card, note_id):
+        if hasattr(self._app, 'toggle_note_pin'):
+            self._app.toggle_note_pin(note_id)
+
+    def _on_note_island_requested(self, card, note_id):
+        self._app.open_note(note_id)
+        win = self._app._note_windows.get(note_id)
+        if win is not None:
+            win._collapse_to_compact(force_shape='island')
+            if getattr(win, '_island_docked', False):
+                self._show_toast(_('Sent to Dynamic Island'))
+
     def _on_note_activated(self, card, note_id):
         self._app.open_note(note_id)
 
@@ -698,11 +771,11 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _on_note_delete_requested(self, card, note_id):
         dialog = Adw.AlertDialog(
-            heading='Delete Note Permanently?',
+            heading=_('Delete Note Permanently?'),
             body=_('This action cannot be undone.'),
         )
         dialog.add_response('cancel', _('Cancel'))
-        dialog.add_response('delete', 'Delete')
+        dialog.add_response('delete', _('Delete'))
         dialog.set_response_appearance('delete', Adw.ResponseAppearance.DESTRUCTIVE)
         dialog.connect('response', self._on_delete_confirmed, note_id)
         dialog.present(self)

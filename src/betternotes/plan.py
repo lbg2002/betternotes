@@ -52,3 +52,35 @@ def serialize_items(items):
 def preview_items(items):
     return '\n'.join(('[x] ' if i['done'] else '[ ] ') + i['text']
                      for i in items)
+
+
+def plan_stats(items, today=None) -> dict:
+    if today is None:
+        today = date.today().isoformat()
+    unfinished = [item for item in items if not item['done']]
+    due_dates = [item['due'] for item in unfinished if item.get('due')]
+    return {
+        'done': len(items) - len(unfinished),
+        'total': len(items),
+        'overdue': sum(due < today for due in due_dates),
+        'due_today': sum(due == today for due in due_dates),
+        'next_task': unfinished[0]['text'] if unfinished else '',
+    }
+
+
+def complete_next_item(items) -> tuple[list, dict | None]:
+    updated = [item.copy() for item in items]
+    completed = next((item for item in updated if not item['done']), None)
+    if completed is not None:
+        completed['done'] = True
+    return updated, completed
+
+
+def append_quick_item(items, text, due='') -> tuple[list, dict | None]:
+    updated = list(items)
+    clean_text = text.strip()
+    if not clean_text:
+        return updated, None
+    created = new_item(clean_text, done=False, due=valid_due(due))
+    updated.append(created)
+    return updated, created

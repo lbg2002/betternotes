@@ -237,6 +237,30 @@ assert last_plan.title, 'Creating plan must not leave an empty title'
 assert last_plan.kind == 'plan'
 app.close_note_window(last_plan.id)
 
+# Test Dynamic Island mode falls back cleanly to pill when LiquidShell is unavailable.
+settings.set_string('compact-shape', 'island')
+window._collapse_to_compact()
+assert window._island_docked or window._compact_window is not None
+if window._compact_window is not None:
+    assert window._compact_window._shape == 'pill'
+window.restore_if_collapsed()
+assert window.get_visible()
+assert not window._island_docked
+assert window._compact_window is None
+
+# Pin toggling and MainWindow kind filter + plan card rendering.
+assert app.toggle_note_pin(note.id) is True
+assert window._note.pinned is True
+assert window._pin_btn.get_active() is True
+from betternotes.note_card import NoteCard
+plan_card = NoteCard(app.store.get_note(note.id))
+assert plan_card.note_id == note.id
+main_dash = app.show_main_window()
+main_dash._kind_buttons['plan'][0].set_active(True)
+assert main_dash._kind_filter == 'plan'
+main_dash._kind_buttons['all'][0].set_active(True)
+main_dash.close()
+
 note_window.close()
 window.close()
 app.store.close()

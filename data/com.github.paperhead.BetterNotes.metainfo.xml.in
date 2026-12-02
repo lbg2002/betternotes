@@ -48,6 +48,9 @@
   </screenshots>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.5.0" date="2026-12-02">
+      <description><p>Collapse notes and plans into the GNOME Dynamic Island (Liquid Shell), redesigned note and checklist cards, note pinning, and improved CJK search.</p></description>
+    </release>
     <release version="0.4.8" date="2026-11-26">
       <description><p>Improved input responsiveness and in-app updates for Debian packages.</p></description>
     </release>

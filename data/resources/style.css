@@ -1,98 +1,304 @@
-/* BetterNotes Stylesheet */
+/* BetterNotes / PinPlan Stylesheet v0.5.0 (GTK4-compliant) */
 
-/* Main window */
+/* ===== Main window & Filter bars ===== */
 .notes-grid flowboxchild {
     padding: 8px;
 }
 
-/* ===== Note Cards ===== */
+.kind-filter-bar {
+    padding: 2px 2px 4px;
+}
+
+.filter-pill {
+    border-radius: 999px;
+    padding: 5px 13px;
+    min-height: 30px;
+    font-size: 13px;
+    font-weight: 600;
+    border: 1px solid alpha(@borders, 0.45);
+    background-color: alpha(@view_bg_color, 0.7);
+    transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+.filter-pill:hover {
+    background-color: alpha(@accent_bg_color, 0.12);
+    border-color: alpha(@accent_bg_color, 0.4);
+}
+
+.filter-pill:checked {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+    border-color: @accent_bg_color;
+}
+
+/* ===== Note & Plan Cards ===== */
 .note-card {
-    border-radius: 16px;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15), 0 1px 3px rgba(0, 0, 0, 0.1);
-    transition: box-shadow 200ms ease;
-    /* Force dark text on light card backgrounds */
-    color: #1a1a1a;
+    border-radius: 18px;
+    border: 1px solid alpha(#000000, 0.08);
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.10), 0 1px 3px rgba(0, 0, 0, 0.06);
+    transition: box-shadow 180ms ease, border-color 180ms ease;
+    color: #1c222b;
 }
 
 .note-card:hover {
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22), 0 3px 8px rgba(0, 0, 0, 0.14);
+    border-color: alpha(#000000, 0.16);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.16), 0 3px 8px rgba(0, 0, 0, 0.10);
 }
 
+.note-card-pinned {
+    border: 1px solid alpha(@accent_color, 0.55);
+}
+
+.note-card-accent {
+    min-height: 4px;
+}
+
+.note-card-accent-yellow { background-color: #f0b429; }
+.note-card-accent-blue   { background-color: #3b82f6; }
+.note-card-accent-green  { background-color: #22c55e; }
+.note-card-accent-pink   { background-color: #ec4899; }
+.note-card-accent-orange { background-color: #f97316; }
+.note-card-accent-purple { background-color: #a855f7; }
+.note-card-accent-red    { background-color: #ef4444; }
+.note-card-accent-teal   { background-color: #14b8a6; }
+
 .note-card-content {
-    padding: 14px;
+    padding: 11px 14px 12px;
+}
+
+.card-meta-row {
+    margin-bottom: 1px;
+}
+
+.card-kind-badge {
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+    background-color: alpha(#000000, 0.07);
+    color: #2d3748;
+}
+
+.card-kind-plan {
+    background-color: alpha(#1d4ed8, 0.13);
+    color: #1e40af;
+}
+
+.card-pin-badge {
+    color: #b45309;
+    -gtk-icon-filter: none;
+}
+
+.card-date-label {
+    font-size: 11px;
+    opacity: 0.62;
+    font-weight: 500;
 }
 
 .note-card-title {
-    font-weight: bold;
+    font-weight: 700;
     font-size: 14px;
-    margin-bottom: 2px;
-    color: #1a1a1a;
+    margin-top: 1px;
+    margin-bottom: 1px;
+    color: #141820;
+}
+
+.card-divider {
+    opacity: 0.35;
+    margin: 1px 0 2px;
 }
 
 .note-card-preview {
     font-size: 12px;
-    color: #333333;
+    color: #374151;
 }
 
-.note-card-tags {
-    font-size: 10px;
+.card-empty-hint {
+    font-size: 12px;
     font-style: italic;
-    color: #555555;
+    opacity: 0.55;
+}
+
+.card-tags-row {
     margin-top: 4px;
 }
 
-/* Dark mode: lighter text on dark card backgrounds */
+.card-tag-pill {
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 600;
+    background-color: alpha(#000000, 0.08);
+    color: #374151;
+}
+
+/* Plan card mini checklist & progress */
+.card-plan-list {
+    margin-top: 2px;
+}
+
+.card-plan-row {
+    padding: 1px 0;
+}
+
+.card-plan-glyph {
+    font-size: 11px;
+    font-weight: 700;
+    opacity: 0.72;
+}
+
+.card-plan-glyph-done {
+    color: #15803d;
+    opacity: 0.85;
+}
+
+.card-plan-text {
+    font-size: 12px;
+    color: #1f2937;
+}
+
+.card-plan-row-done .card-plan-text {
+    opacity: 0.55;
+}
+
+.card-plan-more {
+    font-size: 11px;
+    opacity: 0.62;
+    margin-top: 1px;
+}
+
+.card-due-overdue {
+    font-size: 11px;
+    font-weight: 800;
+    color: #dc2626;
+}
+
+.card-due-today {
+    font-size: 10px;
+    color: #d97706;
+}
+
+.card-plan-footer {
+    margin-top: 4px;
+}
+
+.card-plan-progress trough,
+.card-plan-progress progress {
+    min-height: 5px;
+    border-radius: 999px;
+}
+
+.card-plan-progress trough {
+    background-color: alpha(#000000, 0.10);
+}
+
+.card-plan-progress progress {
+    background-color: #2563eb;
+}
+
+.card-plan-counter {
+    font-size: 11px;
+    font-weight: 700;
+    opacity: 0.76;
+}
+
+.card-plan-counter-done {
+    color: #15803d;
+    opacity: 1;
+}
+
+/* Dark mode cards */
 .dark .note-card {
-    color: #e0e0e0;
+    border-color: alpha(#ffffff, 0.11);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
+    color: #e5e7eb;
+}
+
+.dark .note-card:hover {
+    border-color: alpha(#ffffff, 0.24);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.50);
+}
+
+.dark .card-kind-badge {
+    background-color: alpha(#ffffff, 0.10);
+    color: #e5e7eb;
+}
+
+.dark .card-kind-plan {
+    background-color: alpha(#60a5fa, 0.20);
+    color: #93c5fd;
+}
+
+.dark .card-pin-badge {
+    color: #fbbf24;
 }
 
 .dark .note-card-title {
-    color: #e0e0e0;
+    color: #f3f4f6;
 }
 
 .dark .note-card-preview {
-    color: #bbbbbb;
+    color: #cbd5e1;
 }
 
-.dark .note-card-tags {
-    color: #999999;
+.dark .card-tag-pill {
+    background-color: alpha(#ffffff, 0.12);
+    color: #e2e8f0;
+}
+
+.dark .card-plan-text {
+    color: #e2e8f0;
+}
+
+.dark .card-plan-glyph-done {
+    color: #4ade80;
+}
+
+.dark .card-plan-progress trough {
+    background-color: alpha(#ffffff, 0.14);
+}
+
+.dark .card-plan-progress progress {
+    background-color: #60a5fa;
+}
+
+.dark .card-plan-counter-done {
+    color: #4ade80;
 }
 
 /* "..." more indicator bar at bottom of card */
 .note-card-more {
-    padding: 4px 0;
-    border-radius: 0 0 16px 16px;
+    padding: 3px 0;
+    border-radius: 0 0 18px 18px;
 }
 
 .note-card-more-label {
-    font-size: 16px;
+    font-size: 15px;
     font-weight: bold;
-    opacity: 0.4;
+    opacity: 0.45;
 }
 
 /* Per-color "more" bar — light */
-.note-card-more-yellow  { background-color: shade(#FFF9C4, 0.92); }
-.note-card-more-blue    { background-color: shade(#BBDEFB, 0.92); }
-.note-card-more-green   { background-color: shade(#C8E6C9, 0.92); }
-.note-card-more-pink    { background-color: shade(#F8BBD0, 0.92); }
-.note-card-more-orange  { background-color: shade(#FFE0B2, 0.92); }
-.note-card-more-purple  { background-color: shade(#E1BEE7, 0.92); }
-.note-card-more-red     { background-color: shade(#FFCDD2, 0.92); }
-.note-card-more-teal    { background-color: shade(#B2DFDB, 0.92); }
+.note-card-more-yellow  { background-color: shade(#FFF8DC, 0.94); }
+.note-card-more-blue    { background-color: shade(#DBEAFE, 0.94); }
+.note-card-more-green   { background-color: shade(#DCFCE7, 0.94); }
+.note-card-more-pink    { background-color: shade(#FCE7F3, 0.94); }
+.note-card-more-orange  { background-color: shade(#FFEDD5, 0.94); }
+.note-card-more-purple  { background-color: shade(#F3E8FF, 0.94); }
+.note-card-more-red     { background-color: shade(#FEE2E2, 0.94); }
+.note-card-more-teal    { background-color: shade(#CCFBF1, 0.94); }
 
 /* Per-color "more" bar — dark */
-.dark .note-card-more-yellow  { background-color: shade(#4A4520, 1.2); }
-.dark .note-card-more-blue    { background-color: shade(#1A3A5C, 1.2); }
-.dark .note-card-more-green   { background-color: shade(#1B3D1E, 1.2); }
-.dark .note-card-more-pink    { background-color: shade(#4A1B30, 1.2); }
-.dark .note-card-more-orange  { background-color: shade(#4A3018, 1.2); }
-.dark .note-card-more-purple  { background-color: shade(#3A1B4A, 1.2); }
-.dark .note-card-more-red     { background-color: shade(#4A1B1B, 1.2); }
-.dark .note-card-more-teal    { background-color: shade(#1B3D3A, 1.2); }
+.dark .note-card-more-yellow  { background-color: shade(#3B351A, 1.18); }
+.dark .note-card-more-blue    { background-color: shade(#172E4A, 1.18); }
+.dark .note-card-more-green   { background-color: shade(#163322, 1.18); }
+.dark .note-card-more-pink    { background-color: shade(#3D182B, 1.18); }
+.dark .note-card-more-orange  { background-color: shade(#3D2614, 1.18); }
+.dark .note-card-more-purple  { background-color: shade(#2E1842, 1.18); }
+.dark .note-card-more-red     { background-color: shade(#3D181A, 1.18); }
+.dark .note-card-more-teal    { background-color: shade(#143534, 1.18); }
 
 /* ===== Note Window ===== */
-
-/* Force dark text and icons on light note-color backgrounds */
 .note-color-yellow,
 .note-color-blue,
 .note-color-green,
@@ -101,8 +307,8 @@
 .note-color-purple,
 .note-color-red,
 .note-color-teal {
-    color: #1a1a1a;
-    -gtk-icon-filter: brightness(0.2);
+    color: #1c222b;
+    -gtk-icon-filter: brightness(0.22);
 }
 
 .note-color-yellow headerbar,
@@ -113,11 +319,11 @@
 .note-color-purple headerbar,
 .note-color-red headerbar,
 .note-color-teal headerbar {
-    color: #1a1a1a;
-    -gtk-icon-filter: brightness(0.2);
+    color: #1c222b;
+    -gtk-icon-filter: brightness(0.22);
+    border-bottom: 1px solid alpha(#000000, 0.08);
 }
 
-/* Dark mode note windows: light text */
 .dark .note-color-yellow,
 .dark .note-color-blue,
 .dark .note-color-green,
@@ -126,7 +332,7 @@
 .dark .note-color-purple,
 .dark .note-color-red,
 .dark .note-color-teal {
-    color: #e0e0e0;
+    color: #e5e7eb;
     -gtk-icon-filter: none;
 }
 
@@ -138,38 +344,50 @@
 .dark .note-color-purple headerbar,
 .dark .note-color-red headerbar,
 .dark .note-color-teal headerbar {
-    color: #e0e0e0;
+    color: #e5e7eb;
     -gtk-icon-filter: none;
+    border-bottom: 1px solid alpha(#ffffff, 0.08);
+}
+
+.note-pin-button.note-pin-active {
+    background-color: alpha(@accent_bg_color, 0.22);
+    color: @accent_color;
+    -gtk-icon-filter: none;
+    border-radius: 8px;
 }
 
 .note-title-entry {
     font-size: 18px;
-    font-weight: bold;
+    font-weight: 700;
     background: transparent;
     border: none;
+    border-bottom: 1px solid alpha(#000000, 0.08);
+    border-radius: 0;
     box-shadow: none;
-    padding: 8px 12px;
-    color: #1a1a1a;
+    padding: 10px 14px 8px;
+    color: #141820;
 }
 
 .note-title-entry:focus {
     box-shadow: none;
     outline: none;
+    border-bottom-color: alpha(@accent_color, 0.55);
 }
 
 .dark .note-title-entry {
-    color: #e0e0e0;
+    color: #f3f4f6;
+    border-bottom-color: alpha(#ffffff, 0.10);
 }
 
 .note-text-view {
-    padding: 12px;
+    padding: 12px 14px;
     font-size: 14px;
     background: transparent;
-    color: #2a2a2a;
+    color: #1f2937;
 }
 
 .dark .note-text-view {
-    color: #d0d0d0;
+    color: #e2e8f0;
 }
 
 /* Rich text toolbar */
@@ -181,22 +399,23 @@
     min-width: 32px;
     min-height: 32px;
     padding: 4px;
+    border-radius: 8px;
     color: #333333;
     -gtk-icon-filter: brightness(0.2);
 }
 
 .dark .rich-text-toolbar button {
-    color: #cccccc;
+    color: #cbd5e1;
     -gtk-icon-filter: none;
 }
 
 .formatting-active {
-    background-color: alpha(@accent_color, 0.3);
+    background-color: alpha(@accent_color, 0.28);
 }
 
 /* Tag chips */
 .tag-chip {
-    border-radius: 16px;
+    border-radius: 999px;
     padding: 4px 12px;
     font-size: 12px;
     min-height: 24px;
@@ -207,6 +426,22 @@
     color: @accent_fg_color;
 }
 
+.note-tags-bar {
+    padding: 6px 12px 10px;
+}
+
+.note-tag-pill {
+    background-color: alpha(#000000, 0.08);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 10px;
+    min-height: 20px;
+}
+
+.dark .note-tag-pill {
+    background-color: alpha(#ffffff, 0.12);
+}
+
 /* Search bar */
 .search-entry {
     min-width: 300px;
@@ -214,11 +449,11 @@
 
 /* Empty state */
 .empty-state {
-    opacity: 0.5;
+    opacity: 0.6;
 }
 
 .empty-state-icon {
-    opacity: 0.3;
+    opacity: 0.35;
 }
 
 /* FAB (Floating Action Button) */
@@ -229,11 +464,11 @@
     padding: 0;
     background-color: @accent_bg_color;
     color: @accent_fg_color;
-    box-shadow: 0 4px 8px rgba(0, 0, 0, 0.3);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
 }
 
 .fab:hover {
-    box-shadow: 0 6px 12px rgba(0, 0, 0, 0.4);
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.38);
 }
 
 /* ===== Multi-select ===== */
@@ -252,7 +487,10 @@
 
 .selection-action-bar {
     padding: 8px 16px;
-    border-top: 1px solid alpha(@borders, 0.5);
+    border-radius: 999px;
+    background-color: alpha(@window_bg_color, 0.94);
+    border: 1px solid alpha(@borders, 0.55);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
 }
 
 /* Trash banner */
@@ -262,71 +500,71 @@
     border-bottom: 1px solid alpha(@warning_color, 0.3);
 }
 
-/* ===== Color note backgrounds — light mode ===== */
-.note-color-yellow { background-color: #FFF9C4; }
-.note-color-yellow headerbar { background-color: #FFE082; }
-.note-color-yellow-card { background-color: #FFF9C4; }
+/* ===== Color note backgrounds — light mode (refined pastel stationery) ===== */
+.note-color-yellow { background-color: #FFFBEB; }
+.note-color-yellow headerbar { background-color: #FEF08A; }
+.note-color-yellow-card { background-color: #FFFBEB; }
 
-.note-color-blue { background-color: #BBDEFB; }
-.note-color-blue headerbar { background-color: #90CAF9; }
-.note-color-blue-card { background-color: #BBDEFB; }
+.note-color-blue { background-color: #EFF6FF; }
+.note-color-blue headerbar { background-color: #BFDBFE; }
+.note-color-blue-card { background-color: #EFF6FF; }
 
-.note-color-green { background-color: #C8E6C9; }
-.note-color-green headerbar { background-color: #A5D6A7; }
-.note-color-green-card { background-color: #C8E6C9; }
+.note-color-green { background-color: #F0FDF4; }
+.note-color-green headerbar { background-color: #BBF7D0; }
+.note-color-green-card { background-color: #F0FDF4; }
 
-.note-color-pink { background-color: #F8BBD0; }
-.note-color-pink headerbar { background-color: #F48FB1; }
-.note-color-pink-card { background-color: #F8BBD0; }
+.note-color-pink { background-color: #FDF2F8; }
+.note-color-pink headerbar { background-color: #FBCFE8; }
+.note-color-pink-card { background-color: #FDF2F8; }
 
-.note-color-orange { background-color: #FFE0B2; }
-.note-color-orange headerbar { background-color: #FFCC80; }
-.note-color-orange-card { background-color: #FFE0B2; }
+.note-color-orange { background-color: #FFF7ED; }
+.note-color-orange headerbar { background-color: #FED7AA; }
+.note-color-orange-card { background-color: #FFF7ED; }
 
-.note-color-purple { background-color: #E1BEE7; }
-.note-color-purple headerbar { background-color: #CE93D8; }
-.note-color-purple-card { background-color: #E1BEE7; }
+.note-color-purple { background-color: #FAF5FF; }
+.note-color-purple headerbar { background-color: #E9D5FF; }
+.note-color-purple-card { background-color: #FAF5FF; }
 
-.note-color-red { background-color: #FFCDD2; }
-.note-color-red headerbar { background-color: #EF9A9A; }
-.note-color-red-card { background-color: #FFCDD2; }
+.note-color-red { background-color: #FEF2F2; }
+.note-color-red headerbar { background-color: #FECACA; }
+.note-color-red-card { background-color: #FEF2F2; }
 
-.note-color-teal { background-color: #B2DFDB; }
-.note-color-teal headerbar { background-color: #80CBC4; }
-.note-color-teal-card { background-color: #B2DFDB; }
+.note-color-teal { background-color: #F0FDFA; }
+.note-color-teal headerbar { background-color: #99F6E4; }
+.note-color-teal-card { background-color: #F0FDFA; }
 
 /* ===== Color note backgrounds — dark mode ===== */
-.dark .note-color-yellow { background-color: #4A4520; }
-.dark .note-color-yellow headerbar { background-color: #6B5F1E; }
-.dark .note-color-yellow-card { background-color: #4A4520; }
+.dark .note-color-yellow { background-color: #363018; }
+.dark .note-color-yellow headerbar { background-color: #4D441D; }
+.dark .note-color-yellow-card { background-color: #363018; }
 
-.dark .note-color-blue { background-color: #1A3A5C; }
-.dark .note-color-blue headerbar { background-color: #1B3F6B; }
-.dark .note-color-blue-card { background-color: #1A3A5C; }
+.dark .note-color-blue { background-color: #162B44; }
+.dark .note-color-blue headerbar { background-color: #1D3A5C; }
+.dark .note-color-blue-card { background-color: #162B44; }
 
-.dark .note-color-green { background-color: #1B3D1E; }
-.dark .note-color-green headerbar { background-color: #1E5023; }
-.dark .note-color-green-card { background-color: #1B3D1E; }
+.dark .note-color-green { background-color: #163020; }
+.dark .note-color-green headerbar { background-color: #1C422B; }
+.dark .note-color-green-card { background-color: #163020; }
 
-.dark .note-color-pink { background-color: #4A1B30; }
-.dark .note-color-pink headerbar { background-color: #6B1E45; }
-.dark .note-color-pink-card { background-color: #4A1B30; }
+.dark .note-color-pink { background-color: #381828; }
+.dark .note-color-pink headerbar { background-color: #50203A; }
+.dark .note-color-pink-card { background-color: #381828; }
 
-.dark .note-color-orange { background-color: #4A3018; }
-.dark .note-color-orange headerbar { background-color: #6B4420; }
-.dark .note-color-orange-card { background-color: #4A3018; }
+.dark .note-color-orange { background-color: #382414; }
+.dark .note-color-orange headerbar { background-color: #52341A; }
+.dark .note-color-orange-card { background-color: #382414; }
 
-.dark .note-color-purple { background-color: #3A1B4A; }
-.dark .note-color-purple headerbar { background-color: #4A1E6B; }
-.dark .note-color-purple-card { background-color: #3A1B4A; }
+.dark .note-color-purple { background-color: #2B183D; }
+.dark .note-color-purple headerbar { background-color: #3E2159; }
+.dark .note-color-purple-card { background-color: #2B183D; }
 
-.dark .note-color-red { background-color: #4A1B1B; }
-.dark .note-color-red headerbar { background-color: #6B1E1E; }
-.dark .note-color-red-card { background-color: #4A1B1B; }
+.dark .note-color-red { background-color: #38181A; }
+.dark .note-color-red headerbar { background-color: #522022; }
+.dark .note-color-red-card { background-color: #38181A; }
 
-.dark .note-color-teal { background-color: #1B3D3A; }
-.dark .note-color-teal headerbar { background-color: #1E5046; }
-.dark .note-color-teal-card { background-color: #1B3D3A; }
+.dark .note-color-teal { background-color: #143230; }
+.dark .note-color-teal headerbar { background-color: #1A4644; }
+.dark .note-color-teal-card { background-color: #143230; }
 
 /* ===== Color picker buttons ===== */
 .color-button {
@@ -334,53 +572,108 @@
     min-width: 28px;
     min-height: 28px;
     padding: 0;
-    border: 2px solid transparent;
+    border: 2px solid alpha(#000000, 0.14);
 }
 
-.color-button:checked {
-    border-color: @accent_color;
+.color-button.color-button-active {
+    border: 3px solid @accent_color;
+    box-shadow: 0 0 0 2px alpha(@accent_color, 0.25);
 }
 
-.color-yellow { background-color: #FFE082; }
-.color-blue { background-color: #90CAF9; }
-.color-green { background-color: #A5D6A7; }
-.color-pink { background-color: #F48FB1; }
-.color-orange { background-color: #FFCC80; }
-.color-purple { background-color: #CE93D8; }
-.color-red { background-color: #EF9A9A; }
-.color-teal { background-color: #80CBC4; }
+.color-yellow { background-color: #FDE047; }
+.color-blue { background-color: #93C5FD; }
+.color-green { background-color: #86EFAC; }
+.color-pink { background-color: #F9A8D4; }
+.color-orange { background-color: #FDBA74; }
+.color-purple { background-color: #D8B4FE; }
+.color-red { background-color: #FCA5A5; }
+.color-teal { background-color: #5EEAD4; }
 
-/* PinPlan checklist: one text control, one deletion control. */
+/* ===== PinPlan checklist ===== */
 .plan-footer {
-    padding: 8px 12px 12px;
+    padding: 8px 14px 12px;
+    border-top: 1px solid alpha(#000000, 0.06);
 }
+
+.dark .plan-footer {
+    border-top-color: alpha(#ffffff, 0.08);
+}
+
 .plan-footer-summary {
-    padding: 0 3px;
+    padding: 2px 2px 0;
     min-height: 28px;
 }
+
 .plan-progress {
     font-size: 12px;
-    opacity: 0.78;
+    font-weight: 600;
+    opacity: 0.80;
 }
+
+.plan-progress-badge {
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 700;
+    background-color: alpha(@accent_bg_color, 0.16);
+    color: @accent_color;
+}
+
+.plan-all-done-badge {
+    background-color: alpha(#22c55e, 0.20);
+    color: #15803d;
+}
+
+.dark .plan-all-done-badge {
+    color: #4ade80;
+}
+
 .plan-fold {
     min-width: 30px;
     min-height: 30px;
     padding: 4px;
     border-radius: 10px;
 }
+
 .plan-items {
-    padding: 4px 10px 70px 10px;
+    padding: 8px 10px 72px 10px;
 }
+
 .plan-item {
-    border-radius: 12px;
-    padding: 2px 4px;
-    min-height: 32px;
-    transition: background-color 150ms ease;
+    border-radius: 13px;
+    padding: 4px 8px;
+    min-height: 38px;
+    background-color: alpha(#ffffff, 0.56);
+    border: 1px solid alpha(#000000, 0.05);
+    transition: background-color 150ms ease, border-color 150ms ease;
 }
+
+.plan-item:hover {
+    background-color: alpha(#ffffff, 0.82);
+    border-color: alpha(#000000, 0.10);
+}
+
+.dark .plan-item {
+    background-color: alpha(#000000, 0.18);
+    border-color: alpha(#ffffff, 0.06);
+}
+
+.dark .plan-item:hover {
+    background-color: alpha(#000000, 0.28);
+    border-color: alpha(#ffffff, 0.12);
+}
+
 .plan-item-done {
-    background-color: alpha(#69778b, 0.21);
-    opacity: 0.68;
+    background-color: alpha(#69778b, 0.14);
+    border-color: transparent;
+    opacity: 0.65;
 }
+
+.dark .plan-item-done {
+    background-color: alpha(#000000, 0.10);
+    opacity: 0.58;
+}
+
 .plan-text-button {
     border-radius: 9px;
     min-height: 34px;
@@ -388,40 +681,89 @@
     box-shadow: none;
     background: transparent;
 }
+
 .plan-text-button:hover {
-    background-color: alpha(#6e7d92, 0.13);
+    background-color: alpha(#6e7d92, 0.10);
 }
+
 .plan-label {
     font-size: 14px;
     padding: 2px 0;
 }
-.plan-delete {
-    color: #c83d48;
-    -gtk-icon-filter: none;
-    opacity: 0.78;
-    border-radius: 10px;
+
+.plan-date-btn {
+    opacity: 0.52;
+    border-radius: 9px;
     min-width: 28px;
     min-height: 28px;
     padding: 4px;
 }
+
+.plan-date-btn:hover,
+.plan-date-btn-active {
+    opacity: 0.96;
+    background: alpha(@accent_bg_color, 0.14);
+    color: @accent_color;
+    -gtk-icon-filter: none;
+}
+
+.plan-delete {
+    color: #c83d48;
+    -gtk-icon-filter: none;
+    opacity: 0.72;
+    border-radius: 9px;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 4px;
+}
+
 .plan-delete:hover {
     color: #ef4254;
     background: alpha(#c83d48, 0.17);
     opacity: 1;
 }
+
 .plan-add-fab {
-    min-width: 40px;
-    min-height: 40px;
-    box-shadow: 0 2px 8px alpha(#000000, 0.2);
+    min-width: 44px;
+    min-height: 44px;
+    box-shadow: 0 4px 12px alpha(#000000, 0.24);
 }
 
-/* Compact handle uses cosmetic CSS only: no delayed hide/show callbacks. */
+.plan-completion-progress {
+    margin: 0 2px 4px;
+    min-height: 6px;
+}
+
+.plan-completion-progress trough,
+.plan-completion-progress progress {
+    min-height: 6px;
+    border-radius: 99px;
+}
+
+.plan-completion-progress trough {
+    background-color: alpha(#000000, 0.10);
+}
+
+.dark .plan-completion-progress trough {
+    background-color: alpha(#ffffff, 0.12);
+}
+
+.plan-completion-progress progress {
+    background: linear-gradient(90deg, #3b82f6, #10b981);
+}
+
+.plan-undo-button {
+    min-width: 27px;
+    min-height: 27px;
+    padding: 2px;
+}
+
+/* ===== Compact handle ===== */
 @keyframes pinplan-handle-appear {
     from { opacity: 0.82; }
     to { opacity: 1; }
 }
 
-/* v0.4.1 draggable minimized note / plan window. */
 window.pinplan-compact-window,
 window.pinplan-compact-window > contents {
     background: transparent;
@@ -429,56 +771,55 @@ window.pinplan-compact-window > contents {
     border: none;
     padding: 0;
 }
+
 .pinplan-compact-handle {
     animation: pinplan-handle-appear 100ms ease-out;
     min-width: 52px;
     min-height: 52px;
     padding: 0;
-    border: 1px solid alpha(#ffffff, 0.5);
-    box-shadow: 0 3px 12px alpha(#000000, 0.24);
-    color: #243447;
+    border: 1px solid alpha(#ffffff, 0.65);
+    box-shadow: 0 4px 14px alpha(#000000, 0.24);
+    color: #1e293b;
     -gtk-icon-filter: none;
     font-size: 13px;
     font-weight: 600;
 }
+
 .pinplan-compact-ball {
     border-radius: 999px;
 }
+
 .pinplan-compact-pill {
     min-height: 42px;
-    min-width: 176px;
-    padding: 0 12px;
-    border-radius: 22px;
-}
-.pinplan-compact-handle:hover {
-    box-shadow: 0 5px 18px alpha(#000000, 0.3);
-    filter: brightness(1.05);
-}
-.pinplan-mini-yellow { background: #fff3ae; }
-.pinplan-mini-blue { background: #abd7ff; }
-.pinplan-mini-green { background: #a8e4bd; }
-.pinplan-mini-pink { background: #ffc6db; }
-.pinplan-mini-orange { background: #ffd1aa; }
-.pinplan-mini-purple { background: #dcd0ff; }
-.pinplan-mini-red { background: #ffc2c1; }
-.pinplan-mini-teal { background: #b4e9e2; }
-.plan-completion-progress {
-    margin: 0 4px 3px;
-    min-height: 5px;
-}
-.plan-completion-progress trough,
-.plan-completion-progress progress {
-    min-height: 5px;
-    border-radius: 99px;
-}
-.plan-undo-button {
-    min-width: 27px;
-    min-height: 27px;
-    padding: 2px;
+    min-width: 196px;
+    padding: 0 14px;
+    border-radius: 999px;
 }
 
-/* Lightweight GTK TextView Markdown preview; typography comes from the
- * existing global font preferences, not an extra renderer/stylesheet. */
+.pinplan-mini-badge {
+    border-radius: 999px;
+    padding: 1px 7px;
+    font-size: 11px;
+    font-weight: 700;
+    background-color: alpha(#000000, 0.12);
+    color: #1e293b;
+}
+
+.pinplan-compact-handle:hover {
+    box-shadow: 0 6px 20px alpha(#000000, 0.32);
+    filter: brightness(1.04);
+}
+
+.pinplan-mini-yellow { background: #fef08a; }
+.pinplan-mini-blue { background: #bfdbfe; }
+.pinplan-mini-green { background: #bbf7d0; }
+.pinplan-mini-pink { background: #fbcfe8; }
+.pinplan-mini-orange { background: #fed7aa; }
+.pinplan-mini-purple { background: #e9d5ff; }
+.pinplan-mini-red { background: #fecaca; }
+.pinplan-mini-teal { background: #99f6e4; }
+
+/* Lightweight GTK TextView Markdown preview */
 .markdown-preview {
     padding: 4px 0;
 }

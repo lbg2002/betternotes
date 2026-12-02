@@ -115,14 +115,14 @@ class PreferencesWindow(Adw.PreferencesDialog):
         # General page
         page = Adw.PreferencesPage(title=_('General'), icon_name='preferences-system-symbolic')
 
-        # Appearance group
-        appearance_group = Adw.PreferencesGroup(title=_('Appearance'))
+        # General & Appearance group
+        appearance_group = Adw.PreferencesGroup(title=_('General & Appearance'))
 
         # Default color
         color_row = Adw.ComboRow(title=_('Default Note Color'))
         color_list = Gtk.StringList()
         for name in COLOR_NAMES:
-            color_list.append(name.capitalize())
+            color_list.append(_(name.capitalize()))
         color_row.set_model(color_list)
 
         if self._settings:
@@ -135,7 +135,51 @@ class PreferencesWindow(Adw.PreferencesDialog):
             color_row.connect('notify::selected', self._on_color_changed)
 
         appearance_group.add(color_row)
+
+        language_row = Adw.ComboRow(title=_('Language'),
+                                   subtitle=_('Restart to apply language changes'))
+        languages = ['system', 'zh_CN', 'en']
+        model = Gtk.StringList()
+        for item in [_('Follow system'), _('Chinese (Simplified)'), 'English']:
+            model.append(item)
+        language_row.set_model(model)
+        if self._settings:
+            saved = self._settings.get_string('ui-language')
+            language_row.set_selected(languages.index(saved) if saved in languages else 0)
+            language_row.connect('notify::selected',
+                lambda row, spec: self._settings.set_string('ui-language', languages[row.get_selected()]))
+        appearance_group.add(language_row)
         page.add(appearance_group)
+
+        # Collapse & Editing group
+        ui_group = Adw.PreferencesGroup(title=_('Collapse & Editing'))
+
+        shape_values = ('ball', 'pill', 'island')
+        shape_row = Adw.ComboRow(
+            title=_('Collapse style'),
+            subtitle=self._collapse_shape_subtitle(
+                self._settings.get_string('compact-shape') if self._settings else 'ball'
+            ),
+        )
+        shapes = Gtk.StringList()
+        shapes.append(_('Ball'))
+        shapes.append(_('Rounded rectangle'))
+        shapes.append(_('Dynamic Island'))
+        shape_row.set_model(shapes)
+        if self._settings:
+            selected = self._settings.get_string('compact-shape')
+            shape_row.set_selected(shape_values.index(selected) if selected in shape_values else 0)
+            shape_row.connect('notify::selected', self._on_collapse_shape_changed, shape_values)
+        self._shape_row = shape_row
+        ui_group.add(shape_row)
+
+        format_row = Adw.SwitchRow(title=_('Show formatting toolbar'),
+                                   subtitle=_('Compact mode'))
+        if self._settings:
+            self._settings.bind('show-format-toolbar', format_row, 'active',
+                                Gio.SettingsBindFlags.DEFAULT)
+        ui_group.add(format_row)
+        page.add(ui_group)
 
         # Trash group
         trash_group = Adw.PreferencesGroup(title=_('Trash'))
@@ -155,42 +199,6 @@ class PreferencesWindow(Adw.PreferencesDialog):
 
         trash_group.add(retention_row)
         page.add(trash_group)
-
-        ui_group = Adw.PreferencesGroup(title=_('Appearance'))
-        language_row = Adw.ComboRow(title=_('Language'),
-                                   subtitle=_('Restart to apply language changes'))
-        languages = ['system', 'zh_CN', 'en']
-        model = Gtk.StringList()
-        for item in [_('Follow system'), _('Chinese (Simplified)'), 'English']:
-            model.append(item)
-        language_row.set_model(model)
-        if self._settings:
-            saved = self._settings.get_string('ui-language')
-            language_row.set_selected(languages.index(saved) if saved in languages else 0)
-            language_row.connect('notify::selected',
-                lambda row, spec: self._settings.set_string('ui-language', languages[row.get_selected()]))
-        ui_group.add(language_row)
-
-        format_row = Adw.SwitchRow(title=_('Show formatting toolbar'),
-                                   subtitle=_('Compact mode'))
-        if self._settings:
-            self._settings.bind('show-format-toolbar', format_row, 'active',
-                                Gio.SettingsBindFlags.DEFAULT)
-        ui_group.add(format_row)
-        shape_row = Adw.ComboRow(title=_('Floating handle shape'),
-                                subtitle=_('Used when a note is collapsed'))
-        shapes = Gtk.StringList()
-        shapes.append(_('Ball'))
-        shapes.append(_('Rounded rectangle'))
-        shape_row.set_model(shapes)
-        shape_values = ('ball', 'pill')
-        if self._settings:
-            selected = self._settings.get_string('compact-shape')
-            shape_row.set_selected(shape_values.index(selected) if selected in shape_values else 0)
-            shape_row.connect('notify::selected', lambda row, spec:
-                self._settings.set_string('compact-shape', shape_values[row.get_selected()]))
-        ui_group.add(shape_row)
-        page.add(ui_group)
 
         # Typography applies immediately to note bodies, plan items and cards.
         # Gtk.FontDialogButton is available since GTK 4.10 (Ubuntu 24.04+).
@@ -245,6 +253,24 @@ class PreferencesWindow(Adw.PreferencesDialog):
         font_group.add(preview)
         page.add(font_group)
         self.add(page)
+
+    def _collapse_shape_subtitle(self, shape_value: str) -> str:
+        if shape_value == 'island':
+            app = Gio.Application.get_default()
+            bridge = getattr(app, 'island_bridge', None) if app else None
+            if bridge is not None and bridge.is_available():
+                return _('Liquid Shell Dynamic Island detected')
+            return _('Dynamic Island not detected; falls back to rounded bar')
+        return _('Used when a note is collapsed')
+
+    def _on_collapse_shape_changed(self, row, pspec, shape_values):
+        idx = row.get_selected()
+        if not (0 <= idx < len(shape_values)):
+            return
+        value = shape_values[idx]
+        if self._settings:
+            self._settings.set_string('compact-shape', value)
+        row.set_subtitle(self._collapse_shape_subtitle(value))
 
     def _on_color_changed(self, row, pspec):
         if self._settings:

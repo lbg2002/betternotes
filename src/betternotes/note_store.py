@@ -27,6 +27,9 @@ class NoteStore:
         self._purge_old_trash()
 
     def _create_tables(self):
+        has_fts = self._db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'notes_fts'"
+        ).fetchone()
         self._db.executescript('''
             CREATE TABLE IF NOT EXISTS notes (
                 id TEXT PRIMARY KEY,
@@ -75,6 +78,10 @@ class NoteStore:
         columns = {row[1] for row in self._db.execute('PRAGMA table_info(notes)')}
         if 'kind' not in columns:
             self._db.execute("ALTER TABLE notes ADD COLUMN kind TEXT NOT NULL DEFAULT 'note'")
+        if 'pinned' not in columns:
+            self._db.execute('ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0')
+        if not has_fts:
+            self._db.execute("INSERT INTO notes_fts(notes_fts) VALUES ('rebuild')")
         self._db.commit()
 
     # --- Notes CRUD ---
@@ -106,12 +113,12 @@ class NoteStore:
     def get_all_notes(self, include_trashed=False) -> list[Note]:
         if include_trashed:
             rows = self._db.execute(
-                'SELECT * FROM notes ORDER BY updated_at DESC'
+                'SELECT * FROM notes ORDER BY pinned DESC, updated_at DESC'
             ).fetchall()
         else:
             rows = self._db.execute(
                 'SELECT * FROM notes WHERE trashed_at IS NULL '
-                'ORDER BY updated_at DESC'
+                'ORDER BY pinned DESC, updated_at DESC'
             ).fetchall()
         return [self._row_to_note(row) for row in rows]
 
@@ -132,6 +139,20 @@ class NoteStore:
             f'UPDATE notes SET {set_clause} WHERE id = ?', values
         )
         self._db.commit()
+
+    def set_pinned(self, note_id: str, pinned: bool):
+        self._db.execute(
+            'UPDATE notes SET pinned = ? WHERE id = ?', (int(bool(pinned)), note_id)
+        )
+        self._db.commit()
+
+    def toggle_pin(self, note_id: str) -> bool:
+        row = self._db.execute(
+            'UPDATE notes SET pinned = NOT pinned WHERE id = ? RETURNING pinned',
+            (note_id,),
+        ).fetchone()
+        self._db.commit()
+        return bool(row and row['pinned'])
 
     def trash_note(self, note_id):
         now = datetime.now().isoformat()
@@ -204,16 +225,30 @@ class NoteStore:
     def search_notes(self, query) -> list[Note]:
         if not query or not query.strip():
             return self.get_all_notes()
-        # Escape FTS5 special characters and add prefix matching
-        safe_query = query.replace('"', '""')
-        fts_query = f'"{safe_query}"*'
-        rows = self._db.execute(
-            'SELECT n.* FROM notes n '
-            'JOIN notes_fts f ON n.rowid = f.rowid '
-            'WHERE notes_fts MATCH ? AND n.trashed_at IS NULL '
-            'ORDER BY rank',
-            (fts_query,),
-        ).fetchall()
+        query = query.strip()
+        escaped = query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+        pattern = f'%{escaped}%'
+        fts_query = '"' + query.replace('"', '""') + '"*'
+        like_matches = r'''
+            n.title LIKE ? ESCAPE '\'
+            OR n.content LIKE ? ESCAPE '\'
+            OR EXISTS (
+                SELECT 1 FROM note_tags nt JOIN tags t ON t.id = nt.tag_id
+                WHERE nt.note_id = n.id AND t.name LIKE ? ESCAPE '\'
+            )
+        '''
+        sql = 'SELECT n.* FROM notes n WHERE n.trashed_at IS NULL AND ({}) '
+        sql += 'ORDER BY n.pinned DESC, n.updated_at DESC'
+        try:
+            rows = self._db.execute(
+                sql.format('n.rowid IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?) OR '
+                           + like_matches),
+                (fts_query, pattern, pattern, pattern),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            rows = self._db.execute(
+                sql.format(like_matches), (pattern, pattern, pattern)
+            ).fetchall()
         return [self._row_to_note(row) for row in rows]
 
     # --- Tags ---
@@ -232,7 +267,7 @@ class NoteStore:
 
     def get_all_tags(self) -> list[Tag]:
         rows = self._db.execute(
-            'SELECT t.*, COUNT(nt.note_id) as note_count '
+            'SELECT t.*, COUNT(n.id) as note_count '
             'FROM tags t '
             'LEFT JOIN note_tags nt ON t.id = nt.tag_id '
             'LEFT JOIN notes n ON nt.note_id = n.id AND n.trashed_at IS NULL '
@@ -271,7 +306,7 @@ class NoteStore:
             'JOIN note_tags nt ON n.id = nt.note_id '
             'JOIN tags t ON nt.tag_id = t.id '
             'WHERE t.name = ? AND n.trashed_at IS NULL '
-            'ORDER BY n.updated_at DESC',
+            'ORDER BY n.pinned DESC, n.updated_at DESC',
             (tag_name,),
         ).fetchall()
         return [self._row_to_note(row) for row in rows]
@@ -292,6 +327,7 @@ class NoteStore:
             updated_at=row['updated_at'],
             trashed_at=row['trashed_at'],
             kind=row['kind'],
+            pinned=bool(row['pinned']),
         )
         note.tags = self.get_tags_for_note(note.id)
         return note

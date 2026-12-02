@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+from datetime import date, timedelta
+
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
@@ -18,7 +20,7 @@ from betternotes.rich_text_serializer import (
 )
 from betternotes.rich_text_toolbar import RichTextToolbar
 from betternotes.markdown_preview import render_markdown
-from betternotes.plan import new_item, parse_items, serialize_items
+from betternotes.plan import new_item, parse_items, plan_stats, serialize_items
 
 
 
@@ -38,7 +40,7 @@ class CompactNoteWindow(Gtk.Window):
         self._drag_moving = False
         self.add_css_class('pinplan-compact-window')
         self.set_title(original._note.title or _('Untitled Note'))
-        self.set_default_size(58 if self._shape == 'ball' else 188,
+        self.set_default_size(58 if self._shape == 'ball' else 212,
                               58 if self._shape == 'ball' else 46)
 
         button = Gtk.Button()
@@ -57,8 +59,17 @@ class CompactNoteWindow(Gtk.Window):
                 'view-list-symbolic' if original._note.kind == 'plan'
                 else 'document-edit-symbolic'))
             title = Gtk.Label(label=original._note.title or _('Untitled Note'),
-                              ellipsize=Pango.EllipsizeMode.END, max_width_chars=14)
+                              ellipsize=Pango.EllipsizeMode.END, max_width_chars=12)
             box.append(title)
+            if original._note.kind == 'plan':
+                items = getattr(original, '_plan_items', None)
+                if items is None:
+                    items = parse_items(original._note.content)
+                stats = plan_stats(items)
+                if stats['total'] > 0:
+                    badge = Gtk.Label(label=f"{stats['done']}/{stats['total']}")
+                    badge.add_css_class('pinplan-mini-badge')
+                    box.append(badge)
             button.set_child(box)
         self.set_child(button)
         button.connect('clicked', self._on_clicked)
@@ -114,10 +125,13 @@ class NoteWindow(Adw.Window):
         self._app = application
         self._note = note
         self._updating_toolbar = False
+        self._updating_pin = False
         self._compact_window = None
         self._compact_closing = False
+        self._island_docked = False
+        self._color_buttons = {}
 
-        self.set_default_size(440 if note.kind == 'plan' else 400, 500)
+        self.set_default_size(450 if note.kind == 'plan' else 410, 520)
         self.set_title(note.title or _('Untitled Note'))
 
         self._build_ui()
@@ -128,6 +142,9 @@ class NoteWindow(Adw.Window):
 
         self._setup_actions()
         self._setup_key_controller()
+        self._note_changed_handler_id = self._app.connect(
+            'note-changed', self._on_app_note_changed,
+        )
 
         # Keep note windows always on top via _NET_WM_STATE_ABOVE.
         self.connect('map', self._on_map_keep_above)
@@ -219,20 +236,24 @@ xlib.XCloseDisplay(dpy)
         return GLib.SOURCE_REMOVE
 
 
-    def _collapse_to_compact(self, button=None):
-        """Instantly replace the editor with a small draggable window.
+    def _collapse_to_compact(self, button=None, force_shape=None):
+        """Instantly replace the editor with a compact floating handle or Dynamic Island.
 
         Window placement belongs entirely to the desktop compositor. Avoid
         X11 root geometry, retry timers, opacity staging and delayed mapping:
         all of those introduced visible jumps and long input latency under
         GNOME Mutter.
         """
-        if self._compact_window is not None:
+        if self._compact_window is not None or self._island_docked:
             return
         if hasattr(self, '_auto_save'):
             self._auto_save.save_now()
         settings = self._app._get_settings()
-        shape = settings.get_string('compact-shape') if settings else 'ball'
+        shape = force_shape or (settings.get_string('compact-shape') if settings else 'ball')
+        if shape == 'island':
+            if self._collapse_to_island():
+                return
+            shape = 'pill'
         compact = CompactNoteWindow(self, shape)
         self._compact_closing = False
         self._compact_window = compact
@@ -240,6 +261,66 @@ xlib.XCloseDisplay(dpy)
         compact.connect('close-request', self._on_compact_close_requested)
         self.set_visible(False)
         compact.present()
+
+    def _collapse_to_island(self) -> bool:
+        bridge = getattr(self._app, 'island_bridge', None)
+        if bridge is None:
+            return False
+        items = self._plan_items if self._note.kind == 'plan' else None
+        if not bridge.dock_note(self._note, items):
+            return False
+        self._island_docked = True
+        if hasattr(self._app, 'mark_island_docked'):
+            self._app.mark_island_docked(self._note.id)
+        self.set_visible(False)
+        return True
+
+    def _restore_from_island(self, already_dismissed=False):
+        was_docked = self._island_docked
+        self._island_docked = False
+        if hasattr(self._app, 'unmark_island_docked'):
+            self._app.unmark_island_docked(self._note.id)
+        if was_docked and not already_dismissed:
+            bridge = getattr(self._app, 'island_bridge', None)
+            if bridge is not None:
+                bridge.undock_note(self._note.id)
+        self.present()
+
+    def _handle_island_lost(self):
+        self._island_docked = False
+        if hasattr(self._app, 'unmark_island_docked'):
+            self._app.unmark_island_docked(self._note.id)
+        self.present()
+
+    def restore_if_collapsed(self):
+        if self._island_docked:
+            self._restore_from_island(already_dismissed=False)
+        elif self._compact_window is not None:
+            self._restore_from_compact()
+
+    def complete_next_plan_item(self):
+        if self._note.kind != 'plan':
+            return
+        target = next((item for item in self._plan_items if not item['done']), None)
+        if target is None:
+            return
+        target['done'] = True
+        self._plan_refresh()
+        self._save_note()
+
+    def append_quick_reply(self, text):
+        clean = (text or '').strip()
+        if not clean:
+            return
+        if self._note.kind == 'plan':
+            self._plan_items.append(new_item(clean))
+            self._plan_refresh()
+            self._save_note()
+        else:
+            end_iter = self._buffer.get_end_iter()
+            prefix = '\n' if self._buffer.get_char_count() > 0 else ''
+            self._buffer.insert(end_iter, prefix + clean)
+            self._save_note()
 
     def _on_compact_mapped(self, window):
         # Only the _NET_WM_STATE_ABOVE hint is asynchronous; visibility and
@@ -288,6 +369,10 @@ xlib.XCloseDisplay(dpy)
                               tooltip_text=_('Collapse to floating handle'))
         collapse.add_css_class('flat')
         collapse.connect('clicked', self._collapse_to_compact)
+        collapse_menu_gesture = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+        collapse_menu_gesture.connect('pressed', self._on_collapse_menu, collapse)
+        collapse.add_controller(collapse_menu_gesture)
+        self._collapse_btn = collapse
         # Adjacent to the color picker for both ordinary notes and plans.
         self._header.pack_start(collapse)
 
@@ -305,6 +390,17 @@ xlib.XCloseDisplay(dpy)
         )
         trash_btn.connect('clicked', self._on_trash)
         self._header.pack_end(trash_btn)
+
+        # Pin toggle button
+        self._pin_btn = Gtk.ToggleButton(
+            icon_name='view-pin-symbolic',
+            tooltip_text=_('Pin to top'),
+        )
+        self._pin_btn.add_css_class('flat')
+        self._pin_btn.add_css_class('note-pin-button')
+        self._pin_btn.connect('toggled', self._on_pin_toggled)
+        self._update_pin_ui()
+        self._header.pack_end(self._pin_btn)
 
         # Tags button
         tags_btn = Gtk.Button(
@@ -394,7 +490,10 @@ xlib.XCloseDisplay(dpy)
             selection_mode=Gtk.SelectionMode.NONE,
             max_children_per_line=10,
             min_children_per_line=1,
+            row_spacing=4,
+            column_spacing=6,
         )
+        self._tags_bar.add_css_class('note-tags-bar')
         self._tags_bar.set_visible(False)
         main_box.append(self._tags_bar)
 
@@ -403,6 +502,77 @@ xlib.XCloseDisplay(dpy)
 
     def _open_main_window(self, button=None):
         self._app.show_main_window()
+
+    def _on_collapse_menu(self, gesture, n_press, x, y, anchor):
+        popover = Gtk.Popover()
+        popover.set_parent(anchor)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.set_margin_top(6)
+        box.set_margin_bottom(6)
+        box.set_margin_start(6)
+        box.set_margin_end(6)
+
+        settings = self._app._get_settings()
+        current_shape = settings.get_string('compact-shape') if settings else 'ball'
+        options = [
+            ('ball', 'media-record-symbolic', _('Collapse to floating ball')),
+            ('pill', 'view-paged-symbolic', _('Collapse to rounded bar')),
+            ('island', 'starred-symbolic', _('Collapse to Dynamic Island')),
+        ]
+        for shape_id, icon_name, label_text in options:
+            row_btn = Gtk.Button()
+            row_btn.add_css_class('flat')
+            row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row_box.append(Gtk.Image.new_from_icon_name(icon_name))
+            lbl = Gtk.Label(label=label_text, xalign=0, hexpand=True)
+            row_box.append(lbl)
+            if shape_id == current_shape:
+                check = Gtk.Image.new_from_icon_name('object-select-symbolic')
+                check.add_css_class('accent')
+                row_box.append(check)
+            row_btn.set_child(row_box)
+            row_btn.connect('clicked', self._on_collapse_choice, popover, shape_id)
+            box.append(row_btn)
+
+        popover.set_child(box)
+        popover.connect('closed', lambda obj: obj.unparent())
+        popover.popup()
+
+    def _on_collapse_choice(self, button, popover, shape_id):
+        popover.popdown()
+        self._collapse_to_compact(force_shape=shape_id)
+
+    def _on_app_note_changed(self, app, note_id):
+        if note_id != self._note.id:
+            return
+        latest = self._app.store.get_note(note_id)
+        if latest is not None:
+            self._note.pinned = latest.pinned
+            self._update_pin_ui()
+
+    def _on_pin_toggled(self, toggle):
+        if self._updating_pin:
+            return
+        if hasattr(self._app, 'toggle_note_pin'):
+            pinned = self._app.toggle_note_pin(self._note.id)
+            self._note.pinned = pinned
+        self._update_pin_ui()
+
+    def _update_pin_ui(self):
+        if not hasattr(self, '_pin_btn'):
+            return
+        self._updating_pin = True
+        try:
+            pinned = bool(getattr(self._note, 'pinned', False))
+            self._pin_btn.set_active(pinned)
+            if pinned:
+                self._pin_btn.add_css_class('note-pin-active')
+                self._pin_btn.set_tooltip_text(_('Unpin'))
+            else:
+                self._pin_btn.remove_css_class('note-pin-active')
+                self._pin_btn.set_tooltip_text(_('Pin to top'))
+        finally:
+            self._updating_pin = False
 
     def _toggle_markdown_preview(self, button):
         if self._note.kind != 'note':
@@ -438,7 +608,13 @@ xlib.XCloseDisplay(dpy)
         footer_summary = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         footer_summary.add_css_class('plan-footer-summary')
         self._plan_progress = Gtk.Label(xalign=0, hexpand=True)
+        self._plan_progress.add_css_class('plan-progress')
         footer_summary.append(self._plan_progress)
+
+        self._plan_pct_badge = Gtk.Label(label='')
+        self._plan_pct_badge.add_css_class('plan-progress-badge')
+        self._plan_pct_badge.set_visible(False)
+        footer_summary.append(self._plan_pct_badge)
 
         self._plan_undo_button = Gtk.Button(icon_name='edit-undo-symbolic')
         self._plan_undo_button.add_css_class('flat')
@@ -516,8 +692,19 @@ xlib.XCloseDisplay(dpy)
     def _plan_markup(self, item):
         escaped = GLib.markup_escape_text(item['text'] or _('New task'))
         text = '<s>' + escaped + '</s>' if item['done'] else escaped
-        if item.get('due'):
-            text += '\\n<small>📅 ' + GLib.markup_escape_text(item['due']) + '</small>'
+        due = item.get('due')
+        if due:
+            today = date.today().isoformat()
+            tomorrow = (date.today() + timedelta(days=1)).isoformat()
+            if not item['done'] and due < today:
+                badge = f"<span foreground='#d93025' weight='bold'>⚠ {_('Overdue')} · {GLib.markup_escape_text(due)}</span>"
+            elif not item['done'] and due == today:
+                badge = f"<span foreground='#d97706' weight='bold'>● {_('Today')} · {GLib.markup_escape_text(due)}</span>"
+            elif not item['done'] and due == tomorrow:
+                badge = f"<span foreground='#2563eb'>◐ {_('Tomorrow')} · {GLib.markup_escape_text(due)}</span>"
+            else:
+                badge = f"<span alpha='72%'>📅 {GLib.markup_escape_text(due)}</span>"
+            text += '\n<small>' + badge + '</small>'
         return text
 
     def _plan_progress_update(self):
@@ -526,6 +713,18 @@ xlib.XCloseDisplay(dpy)
         self._plan_progress.set_label(
             _('Completed {done}/{total}').format(done=done, total=total)
         )
+        if hasattr(self, '_plan_pct_badge'):
+            if total == 0:
+                self._plan_pct_badge.set_visible(False)
+            elif done == total:
+                self._plan_pct_badge.set_label('✓ ' + _('All done'))
+                self._plan_pct_badge.add_css_class('plan-all-done-badge')
+                self._plan_pct_badge.set_visible(True)
+            else:
+                pct = round((done / total) * 100)
+                self._plan_pct_badge.set_label(f'{pct}%')
+                self._plan_pct_badge.remove_css_class('plan-all-done-badge')
+                self._plan_pct_badge.set_visible(True)
         self._plan_fold.set_sensitive(done > 0)
         self._plan_progress_bar.set_fraction(done / total if total else 0)
 
@@ -613,6 +812,15 @@ xlib.XCloseDisplay(dpy)
             entry.add_controller(focus)
             row.append(entry)
             self._plan_widgets[uid] = (label, entry)
+
+            date_btn = Gtk.Button(icon_name='x-office-calendar-symbolic')
+            date_btn.add_css_class('flat')
+            date_btn.add_css_class('plan-date-btn')
+            if item.get('due'):
+                date_btn.add_css_class('plan-date-btn-active')
+            date_btn.set_tooltip_text(_('Set due date'))
+            date_btn.connect('clicked', lambda b, key=uid: self._plan_open_date_menu(None, 1, 0, 0, key, b))
+            row.append(date_btn)
 
             delete = Gtk.Button(icon_name='user-trash-symbolic')
             delete.add_css_class('flat')
@@ -833,16 +1041,24 @@ xlib.XCloseDisplay(dpy)
             max_children_per_line=4,
             selection_mode=Gtk.SelectionMode.NONE,
             homogeneous=True,
+            row_spacing=6,
+            column_spacing=6,
         )
-        grid.set_size_request(160, -1)
+        grid.set_margin_top(6)
+        grid.set_margin_bottom(6)
+        grid.set_margin_start(6)
+        grid.set_margin_end(6)
+        grid.set_size_request(164, -1)
 
+        self._color_buttons = {}
         for color_name in COLOR_NAMES:
             btn = Gtk.Button()
             btn.set_size_request(32, 32)
             btn.add_css_class('color-button')
             btn.add_css_class(f'color-{color_name}')
-            btn.set_tooltip_text(color_name.capitalize())
+            btn.set_tooltip_text(_(color_name.capitalize()))
             btn.connect('clicked', self._on_color_selected, color_name, popover)
+            self._color_buttons[color_name] = btn
             grid.append(btn)
 
         popover.set_child(grid)
@@ -856,12 +1072,18 @@ xlib.XCloseDisplay(dpy)
         elif self._note.content:
             deserialize_to_buffer(self._buffer, self._note.content)
         self._update_tags_bar()
+        self._update_pin_ui()
 
     def _apply_color(self, color_name):
         # Remove old color classes
         for c in COLOR_NAMES:
             self.remove_css_class(f'note-color-{c}')
         self.add_css_class(f'note-color-{color_name}')
+        for name, btn in self._color_buttons.items():
+            if name == color_name:
+                btn.add_css_class('color-button-active')
+            else:
+                btn.remove_css_class('color-button-active')
         self._note.color = color_name
 
     def _on_color_selected(self, btn, color_name, popover):
@@ -869,6 +1091,9 @@ xlib.XCloseDisplay(dpy)
         self._apply_color(color_name)
         self._app.store.update_note(self._note.id, color=color_name)
         self._app.emit('note-changed', self._note.id)
+        if self._island_docked and getattr(self._app, 'island_bridge', None):
+            items = self._plan_items if self._note.kind == 'plan' else None
+            self._app.island_bridge.update_note(self._note, items)
 
     def _on_content_changed(self, *args):
         if hasattr(self, '_auto_save'):
@@ -889,6 +1114,9 @@ xlib.XCloseDisplay(dpy)
         self._note.title = title
         self._note.content = content
         self._app.emit('note-content-changed', self._note.id)
+        if self._island_docked and getattr(self._app, 'island_bridge', None):
+            items = self._plan_items if self._note.kind == 'plan' else None
+            self._app.island_bridge.update_note(self._note, items)
 
     def _on_cursor_moved(self, buffer, iter_, mark):
         if mark.get_name() == 'insert':
@@ -971,7 +1199,7 @@ xlib.XCloseDisplay(dpy)
             body=_('Enter tags separated by commas:'),
         )
         dialog.add_response('cancel', _('Cancel'))
-        dialog.add_response('save', 'Save')
+        dialog.add_response('save', _('Save'))
         dialog.set_response_appearance('save', Adw.ResponseAppearance.SUGGESTED)
 
         entry = Gtk.Entry(
@@ -1012,8 +1240,9 @@ xlib.XCloseDisplay(dpy)
 
         self._tags_bar.set_visible(True)
         for tag_name in self._note.tags:
-            label = Gtk.Label(label=tag_name)
+            label = Gtk.Label(label=f'#{tag_name}')
             label.add_css_class('tag-chip')
+            label.add_css_class('note-tag-pill')
             self._tags_bar.append(label)
 
     def _setup_actions(self):
@@ -1095,6 +1324,17 @@ xlib.XCloseDisplay(dpy)
         return Gdk.EVENT_PROPAGATE
 
     def do_close_request(self):
+        handler_id = getattr(self, '_note_changed_handler_id', None)
+        if handler_id:
+            self._app.disconnect(handler_id)
+            self._note_changed_handler_id = None
+        if self._island_docked:
+            self._island_docked = False
+            if hasattr(self._app, 'unmark_island_docked'):
+                self._app.unmark_island_docked(self._note.id)
+            bridge = getattr(self._app, 'island_bridge', None)
+            if bridge is not None:
+                bridge.undock_note(self._note.id)
         compact = self._compact_window
         if compact is not None:
             self._compact_window = None

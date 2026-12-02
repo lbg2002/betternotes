@@ -48,8 +48,9 @@
       <choices>
         <choice value='ball'/>
         <choice value='pill'/>
+        <choice value='island'/>
       </choices>
-      <summary>Floating note handle shape, circle or rounded rectangle</summary>
+      <summary>Compact note display mode</summary>
     </key>
   </schema>
 </schemalist>

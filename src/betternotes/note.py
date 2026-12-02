@@ -16,6 +16,7 @@ class Note:
     trashed_at: Optional[str] = None
     tags: list[str] = field(default_factory=list)
     kind: str = 'note'
+    pinned: bool = False
 
     @property
     def is_trashed(self) -> bool:
@@ -37,7 +38,7 @@ class Note:
                 text = ''.join(run.get('text', '') for run in block.get('runs', []))
                 lines.append(text)
             return '\n'.join(lines)[:200]
-        except (json.JSONDecodeError, TypeError, KeyError):
+        except (json.JSONDecodeError, TypeError, KeyError, AttributeError):
             return self.content[:200]
 
 

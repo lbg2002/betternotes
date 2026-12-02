@@ -10,6 +10,7 @@ configure_file(
 betternotes_sources = files(
   'betternotes/__init__.py',
   'betternotes/application.py',
+  'betternotes/island_bridge.py',
   'betternotes/main_window.py',
   'betternotes/note_window.py',
   'betternotes/note_card.py',

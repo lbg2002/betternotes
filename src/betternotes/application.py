@@ -10,9 +10,13 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from betternotes.constants import APP_ID
 from betternotes.i18n import _
+from betternotes.island_bridge import IslandBridge
 from betternotes.note_store import NoteStore
 from betternotes.main_window import MainWindow
-from betternotes.plan import new_item, serialize_items
+from betternotes.plan import (
+    append_quick_item, complete_next_item, new_item, parse_items, serialize_items,
+)
+from betternotes.rich_text_serializer import append_plain_line_to_serialized
 from betternotes.font_settings import make_font_css
 
 
@@ -27,7 +31,7 @@ class BetterNotesApp(Adw.Application):
         'note-deleted': (GObject.SignalFlags.RUN_LAST, None, (str,)),
     }
 
-    def __init__(self, version='0.4.8', **kwargs):
+    def __init__(self, version='0.5.0', **kwargs):
         super().__init__(
             application_id=APP_ID,
             flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
@@ -36,11 +40,23 @@ class BetterNotesApp(Adw.Application):
         self.version = version
         self.store = None
         self._note_windows = {}
+        self._island_held_ids = set()
+        self.island_bridge = None
         self._reminded_this_session = set()
 
     def do_startup(self):
         Adw.Application.do_startup(self)
         self.store = NoteStore()
+        # Gio dispatches subscriptions on the GLib context where they are
+        # registered. The bridge is used from the application's main thread.
+        self.island_bridge = IslandBridge(
+            on_expand=self._on_island_expand,
+            on_complete_next=self._on_island_complete_next,
+            on_open_home=self._on_island_open_home,
+            on_reply=self._on_island_reply,
+            on_dismissed=self._on_island_dismissed,
+            on_service_lost=self._on_island_service_lost,
+        )
         self._load_css()
         self._setup_live_fonts()
         self._setup_actions()
@@ -157,7 +173,12 @@ class BetterNotesApp(Adw.Application):
         from betternotes.note_window import NoteWindow
 
         if note_id in self._note_windows:
-            self._note_windows[note_id].present()
+            win = self._note_windows[note_id]
+            if hasattr(win, 'restore_if_collapsed'):
+                win.restore_if_collapsed()
+            elif hasattr(win, '_restore_from_compact'):
+                win._restore_from_compact()
+            win.present()
             return
 
         note = self.store.get_note(note_id)
@@ -168,6 +189,112 @@ class BetterNotesApp(Adw.Application):
         self._note_windows[note_id] = win
         win.connect('close-request', self._on_note_window_closed, note_id)
         win.present()
+
+    def toggle_note_pin(self, note_id) -> bool:
+        pinned = self.store.toggle_pin(note_id)
+        win = self._note_windows.get(note_id)
+        if win is not None:
+            win._note.pinned = pinned
+            if hasattr(win, '_update_pin_ui'):
+                win._update_pin_ui()
+        self.emit('note-changed', note_id)
+        return pinned
+
+    def mark_island_docked(self, note_id):
+        if note_id not in self._island_held_ids:
+            self.hold()
+            self._island_held_ids.add(note_id)
+
+    def unmark_island_docked(self, note_id):
+        if note_id in self._island_held_ids:
+            self._island_held_ids.remove(note_id)
+            self.release()
+
+    def _on_island_expand(self, note_id):
+        win = self._note_windows.get(note_id)
+        if hasattr(win, '_restore_from_island'):
+            win._restore_from_island(already_dismissed=False)
+        else:
+            if self.island_bridge.is_docked(note_id):
+                self.island_bridge.undock_note(note_id)
+            self.open_note(note_id)
+        self.unmark_island_docked(note_id)
+
+    def _on_island_dismissed(self, note_id):
+        win = self._note_windows.get(note_id)
+        try:
+            if hasattr(win, '_restore_from_island'):
+                win._restore_from_island(already_dismissed=True)
+        finally:
+            self.unmark_island_docked(note_id)
+
+    def _on_island_open_home(self):
+        self.show_main_window()
+
+    def _on_island_complete_next(self, note_id):
+        win = self._note_windows.get(note_id)
+        if hasattr(win, 'complete_next_plan_item'):
+            win.complete_next_plan_item()
+            return
+        note = self._load_island_note(note_id, win)
+        if note is None or note.kind != 'plan':
+            return
+        items, completed = complete_next_item(parse_items(note.content))
+        if completed is not None:
+            self._save_island_content(note, serialize_items(items), win, items)
+
+    def _on_island_reply(self, note_id, text):
+        win = self._note_windows.get(note_id)
+        if hasattr(win, 'append_quick_reply'):
+            win.append_quick_reply(text)
+            return
+        note = self._load_island_note(note_id, win)
+        if note is None:
+            return
+        if note.kind == 'plan':
+            items, created = append_quick_item(parse_items(note.content), text)
+            if created is not None:
+                self._save_island_content(note, serialize_items(items), win, items)
+        else:
+            content = append_plain_line_to_serialized(note.content, text)
+            if content != note.content:
+                self._save_island_content(note, content, win)
+
+    def _load_island_note(self, note_id, win):
+        if hasattr(win, '_auto_save'):
+            win._auto_save.save_now()
+        note = self.store.get_note(note_id)
+        return note if note is not None and not note.is_trashed else None
+
+    def _save_island_content(self, note, content, win, items=None):
+        self.store.update_note(note.id, content=content)
+        updated_note = self.store.get_note(note.id)
+        if hasattr(win, '_load_note'):
+            win._note.content = updated_note.content
+            win._load_note()
+        self.emit('note-content-changed', note.id)
+        self.island_bridge.update_note(updated_note, items)
+
+    def _on_island_service_lost(self, note_ids):
+        for note_id in note_ids:
+            self.unmark_island_docked(note_id)
+            win = self._note_windows.get(note_id)
+            if hasattr(win, '_handle_island_lost'):
+                win._handle_island_lost()
+            elif hasattr(win, '_restore_from_island'):
+                win._restore_from_island(already_dismissed=True)
+            elif win is not None:
+                self.open_note(note_id)
+
+    def _close_island_bridge(self):
+        if self.island_bridge is not None:
+            self.island_bridge.close()
+        for note_id in self._island_held_ids.copy():
+            self.unmark_island_docked(note_id)
+
+    def do_shutdown(self):
+        self._close_island_bridge()
+        Adw.Application.do_shutdown(self)
 
     def _on_note_window_closed(self, win, note_id):
         self._note_windows.pop(note_id, None)
@@ -279,7 +406,6 @@ class BetterNotesApp(Adw.Application):
             win._show_toast(message)
 
     def _check_due_tasks(self, repeat=True):
-        from betternotes.plan import parse_items
         today = date.today().isoformat()
         if not self.store:
             return GLib.SOURCE_REMOVE
@@ -315,6 +441,7 @@ class BetterNotesApp(Adw.Application):
         about.present(self.get_active_window())
 
     def _on_quit(self, action, param):
+        self._close_island_bridge()
         for win in list(self._note_windows.values()):
             win.close()
         self.quit()
