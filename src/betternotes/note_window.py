@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 from datetime import date, timedelta
+import re
+import time
 
 import gi
 gi.require_version('Gtk', '4.0')
@@ -13,15 +15,33 @@ from betternotes.colors import COLOR_NAMES
 from betternotes.constants import APP_ID
 from betternotes.i18n import _
 from betternotes.rich_text_serializer import (
+    COLOR_TAGS,
+    HIGHLIGHT_TAGS,
     TAG_NAMES,
+    _ensure_tags,
+    count_text_stats,
     deserialize_to_buffer,
     serialize_buffer,
-    _ensure_tags,
+    serialized_to_markdown,
+    update_tag_theme,
 )
 from betternotes.rich_text_toolbar import RichTextToolbar
-from betternotes.markdown_preview import render_markdown
-from betternotes.plan import new_item, parse_items, plan_stats, serialize_items
+from betternotes.markdown_preview import (
+    render_markdown_interactive,
+    toggle_markdown_checkbox,
+)
+from betternotes.plan import (
+    cycle_priority,
+    new_item,
+    parse_items,
+    plan_stats,
+    plan_to_markdown,
+    serialize_items,
+    sort_plan_items,
+)
 
+_BLOCK_TAG_NAMES = ('h1', 'h2', 'quote', 'bullet', 'ordered')
+_ORDERED_LINE_RE = re.compile(r'^(\d+)\.\s+')
 
 
 class CompactNoteWindow(Gtk.Window):
@@ -131,8 +151,25 @@ class NoteWindow(Adw.Window):
         self._island_docked = False
         self._color_buttons = {}
 
-        self.set_default_size(450 if note.kind == 'plan' else 410, 520)
+        # Rich-text editor state
+        self._pending_formats = set()
+        self._loading_buffer = False
+        self._applying_pending = False
+        self._composing = False
+        self._insert_start_offset = 0
+        self._selection_popover = None
+        self._selection_pop_timer = None
+        self._selection_pop_buttons = {}
+        self._find_matches = []
+        self._find_index = -1
+        self._preview_interactive = {'links': [], 'checkboxes': []}
+        self._focus_tick_id = None
+
+        self._style_manager = Adw.StyleManager.get_default()
+        self.set_default_size(460 if note.kind == 'plan' else 420, 530)
         self.set_title(note.title or _('Untitled Note'))
+        if hasattr(application, 'get_note_opacity'):
+            self.set_opacity(application.get_note_opacity())
 
         self._build_ui()
         self._load_note()
@@ -144,6 +181,9 @@ class NoteWindow(Adw.Window):
         self._setup_key_controller()
         self._note_changed_handler_id = self._app.connect(
             'note-changed', self._on_app_note_changed,
+        )
+        self._dark_handler_id = self._style_manager.connect(
+            'notify::dark', self._on_theme_changed,
         )
 
         # Keep note windows always on top via _NET_WM_STATE_ABOVE.
@@ -235,17 +275,28 @@ xlib.XCloseDisplay(dpy)
         )
         return GLib.SOURCE_REMOVE
 
+    def _is_dark_theme(self) -> bool:
+        return bool(self._style_manager and self._style_manager.get_dark())
+
+    def _on_theme_changed(self, style_manager, pspec):
+        dark = self._is_dark_theme()
+        if self._note.kind == 'note':
+            update_tag_theme(self._buffer, dark=dark)
+            if (hasattr(self, '_markdown_preview_button')
+                    and self._markdown_preview_button.get_active()):
+                self._refresh_markdown_preview()
+
+    def _sync_session_state(self):
+        if (hasattr(self._app, '_record_open_window')
+                and self._note.id in getattr(self._app, '_note_windows', {})):
+            self._app._record_open_window(self, self._note.id)
 
     def _collapse_to_compact(self, button=None, force_shape=None):
-        """Instantly replace the editor with a compact floating handle or Dynamic Island.
-
-        Window placement belongs entirely to the desktop compositor. Avoid
-        X11 root geometry, retry timers, opacity staging and delayed mapping:
-        all of those introduced visible jumps and long input latency under
-        GNOME Mutter.
-        """
+        """Instantly replace the editor with a compact floating handle or Dynamic Island."""
         if self._compact_window is not None or self._island_docked:
             return
+        if self._selection_popover is not None:
+            self._selection_popover.popdown()
         if hasattr(self, '_auto_save'):
             self._auto_save.save_now()
         settings = self._app._get_settings()
@@ -261,6 +312,7 @@ xlib.XCloseDisplay(dpy)
         compact.connect('close-request', self._on_compact_close_requested)
         self.set_visible(False)
         compact.present()
+        self._sync_session_state()
 
     def _collapse_to_island(self) -> bool:
         bridge = getattr(self._app, 'island_bridge', None)
@@ -273,6 +325,7 @@ xlib.XCloseDisplay(dpy)
         if hasattr(self._app, 'mark_island_docked'):
             self._app.mark_island_docked(self._note.id)
         self.set_visible(False)
+        self._sync_session_state()
         return True
 
     def _restore_from_island(self, already_dismissed=False):
@@ -285,12 +338,14 @@ xlib.XCloseDisplay(dpy)
             if bridge is not None:
                 bridge.undock_note(self._note.id)
         self.present()
+        self._sync_session_state()
 
     def _handle_island_lost(self):
         self._island_docked = False
         if hasattr(self._app, 'unmark_island_docked'):
             self._app.unmark_island_docked(self._note.id)
         self.present()
+        self._sync_session_state()
 
     def restore_if_collapsed(self):
         if self._island_docked:
@@ -323,13 +378,10 @@ xlib.XCloseDisplay(dpy)
             self._save_note()
 
     def _on_compact_mapped(self, window):
-        # Only the _NET_WM_STATE_ABOVE hint is asynchronous; visibility and
-        # user interaction do not wait for this window-manager operation.
         GLib.timeout_add(250, self._keep_window_above, window)
 
     def _on_compact_close_requested(self, compact):
         if not self._compact_closing and self._compact_window is compact:
-            # Handle a compositor close without leaving a hidden note behind.
             self._compact_window = None
             self.present()
         return False
@@ -345,9 +397,8 @@ xlib.XCloseDisplay(dpy)
             compact.close()
         finally:
             self._compact_closing = False
-        # No position corrections after this call. With normal GNOME window
-        # placement settings, the editor can appear at screen center.
         self.present()
+        self._sync_session_state()
 
     def _build_ui(self):
         main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -356,13 +407,11 @@ xlib.XCloseDisplay(dpy)
         self._header = Adw.HeaderBar()
         self._header.add_css_class('flat')
 
-        # Color picker menu
         color_btn = Gtk.MenuButton(
             icon_name='preferences-color-symbolic',
             tooltip_text=_('Change Color'),
         )
-        color_popover = self._build_color_popover()
-        color_btn.set_popover(color_popover)
+        color_btn.set_popover(self._build_color_popover())
         self._header.pack_start(color_btn)
 
         collapse = Gtk.Button(icon_name='go-down-symbolic',
@@ -373,17 +422,23 @@ xlib.XCloseDisplay(dpy)
         collapse_menu_gesture.connect('pressed', self._on_collapse_menu, collapse)
         collapse.add_controller(collapse_menu_gesture)
         self._collapse_btn = collapse
-        # Adjacent to the color picker for both ordinary notes and plans.
         self._header.pack_start(collapse)
 
-        # Accessible even when the dashboard was closed, in both note types.
         home_btn = Gtk.Button(icon_name='go-home-symbolic',
                               tooltip_text=_('Open main window'))
         home_btn.add_css_class('flat')
         home_btn.connect('clicked', self._open_main_window)
         self._header.pack_start(home_btn)
 
-        # Trash button
+        # More menu (Opacity slider, Convert note/plan, Copy/Export Markdown)
+        more_btn = Gtk.MenuButton(
+            icon_name='view-more-symbolic',
+            tooltip_text=_('More actions'),
+        )
+        more_btn.add_css_class('flat')
+        more_btn.set_popover(self._build_more_popover())
+        self._header.pack_end(more_btn)
+
         trash_btn = Gtk.Button(
             icon_name='user-trash-symbolic',
             tooltip_text=_('Move to Trash'),
@@ -391,7 +446,6 @@ xlib.XCloseDisplay(dpy)
         trash_btn.connect('clicked', self._on_trash)
         self._header.pack_end(trash_btn)
 
-        # Pin toggle button
         self._pin_btn = Gtk.ToggleButton(
             icon_name='view-pin-symbolic',
             tooltip_text=_('Pin to top'),
@@ -402,7 +456,6 @@ xlib.XCloseDisplay(dpy)
         self._update_pin_ui()
         self._header.pack_end(self._pin_btn)
 
-        # Tags button
         tags_btn = Gtk.Button(
             icon_name='tag-symbolic',
             tooltip_text=_('Manage Tags'),
@@ -413,7 +466,7 @@ xlib.XCloseDisplay(dpy)
         if self._note.kind == 'note':
             self._markdown_preview_button = Gtk.ToggleButton(
                 icon_name='view-reveal-symbolic',
-                tooltip_text=_('Preview Markdown'),
+                tooltip_text=f"{_('Preview Markdown')} (Ctrl+Shift+M)",
             )
             self._markdown_preview_button.add_css_class('flat')
             self._markdown_preview_button.connect('toggled',
@@ -440,50 +493,7 @@ xlib.XCloseDisplay(dpy)
         if self._note.kind == 'plan':
             self._build_plan_ui(main_box)
         else:
-            # Rich text editing is unchanged for old notes.
-            self._toolbar = RichTextToolbar()
-            self._toolbar.connect('format-toggled', self._on_format_toggled)
-            self._toolbar_sep = Gtk.Separator()
-            self._toolbar.set_visible(self._format_visible())
-            self._toolbar_sep.set_visible(self._format_visible())
-            main_box.append(self._toolbar)
-            main_box.append(self._toolbar_sep)
-
-            scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
-            self._text_view = Gtk.TextView(
-                wrap_mode=Gtk.WrapMode.WORD_CHAR,
-                left_margin=12, right_margin=12,
-                top_margin=8, bottom_margin=8,
-            )
-            self._text_view.add_css_class('note-text-view')
-            self._buffer = self._text_view.get_buffer()
-            _ensure_tags(self._buffer)
-            self._buffer.connect('changed', self._on_content_changed)
-            self._text_view.connect('preedit-changed', self._on_preedit_changed)
-            self._buffer.connect('mark-set', self._on_cursor_moved)
-            scrolled.set_child(self._text_view)
-            self._note_editor_scroll = scrolled
-
-            # Markdown is strictly a preview; editing and auto-save continue
-            # to use the existing rich-text buffer and JSON storage unchanged.
-            # Both views live in one Stack, without loading a web engine.
-            preview_scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
-            preview = Gtk.TextView(
-                editable=False, cursor_visible=False,
-                wrap_mode=Gtk.WrapMode.WORD_CHAR,
-                left_margin=12, right_margin=12,
-                top_margin=8, bottom_margin=8,
-            )
-            preview.add_css_class('note-text-view')
-            preview.add_css_class('markdown-preview')
-            preview.set_focusable(False)
-            self._markdown_view = preview
-            preview_scroll.set_child(preview)
-            self._markdown_stack = Gtk.Stack(vexpand=True, hexpand=True)
-            self._markdown_stack.add_named(scrolled, 'source')
-            self._markdown_stack.add_named(preview_scroll, 'preview')
-            self._markdown_stack.set_visible_child_name('source')
-            main_box.append(self._markdown_stack)
+            self._build_note_editor_ui(main_box)
 
         # Tags display bar
         self._tags_bar = Gtk.FlowBox(
@@ -499,6 +509,508 @@ xlib.XCloseDisplay(dpy)
 
         self.set_content(main_box)
 
+    def _build_more_popover(self):
+        popover = Gtk.Popover()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_margin_top(10)
+        box.set_margin_bottom(10)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        box.set_size_request(220, -1)
+
+        # Opacity slider
+        opacity_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        opacity_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        opacity_header.append(Gtk.Label(label=_('Window opacity'), xalign=0, hexpand=True))
+        cur_pct = round(self.get_opacity() * 100)
+        self._opacity_value_lbl = Gtk.Label(label=f'{cur_pct}%')
+        self._opacity_value_lbl.add_css_class('dim-label')
+        opacity_header.append(self._opacity_value_lbl)
+        opacity_row.append(opacity_header)
+
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 60, 100, 5)
+        scale.set_value(cur_pct)
+        scale.set_draw_value(False)
+        scale.connect('value-changed', self._on_opacity_scale_changed)
+        self._opacity_scale = scale
+        opacity_row.append(scale)
+        box.append(opacity_row)
+
+        box.append(Gtk.Separator())
+
+        convert_lbl = (
+            _('Convert to Note') if self._note.kind == 'plan' else _('Convert to Plan')
+        )
+        convert_btn = Gtk.Button()
+        convert_btn.add_css_class('flat')
+        cbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        cbox.append(Gtk.Image.new_from_icon_name('view-refresh-symbolic'))
+        cbox.append(Gtk.Label(label=convert_lbl, xalign=0, hexpand=True))
+        convert_btn.set_child(cbox)
+        convert_btn.connect('clicked', lambda b: (popover.popdown(), self._on_convert_kind()))
+        box.append(convert_btn)
+
+        copy_md_btn = Gtk.Button()
+        copy_md_btn.add_css_class('flat')
+        mbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        mbox.append(Gtk.Image.new_from_icon_name('edit-copy-symbolic'))
+        mbox.append(Gtk.Label(label=_('Copy as Markdown'), xalign=0, hexpand=True))
+        copy_md_btn.set_child(mbox)
+        copy_md_btn.connect('clicked', lambda b: (popover.popdown(), self._copy_as_markdown()))
+        box.append(copy_md_btn)
+
+        export_md_btn = Gtk.Button()
+        export_md_btn.add_css_class('flat')
+        ebox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        ebox.append(Gtk.Image.new_from_icon_name('document-save-symbolic'))
+        ebox.append(Gtk.Label(label=_('Export Markdown…'), xalign=0, hexpand=True))
+        export_md_btn.set_child(ebox)
+        export_md_btn.connect('clicked', lambda b: (popover.popdown(), self._export_markdown()))
+        box.append(export_md_btn)
+
+        popover.set_child(box)
+        return popover
+
+    def _on_opacity_scale_changed(self, scale):
+        pct = int(round(scale.get_value()))
+        if hasattr(self, '_opacity_value_lbl'):
+            self._opacity_value_lbl.set_label(f'{pct}%')
+        self.set_opacity(pct / 100.0)
+        settings = self._app._get_settings()
+        if settings and settings.props.settings_schema.has_key('note-opacity'):
+            settings.set_int('note-opacity', pct)
+
+    def _on_convert_kind(self):
+        if hasattr(self._app, 'convert_note_kind'):
+            self._app.convert_note_kind(self._note.id)
+
+    def _note_as_markdown(self) -> str:
+        if self._note.kind == 'plan':
+            return plan_to_markdown(self._title_entry.get_text() or _('Untitled Note'),
+                                    self._plan_items)
+        self._auto_save.save_now()
+        md = serialized_to_markdown(serialize_buffer(self._buffer))
+        title = (self._title_entry.get_text() or '').strip()
+        if title and not md.lstrip().startswith('#'):
+            return f'# {title}\n\n{md}' if md else f'# {title}'
+        return md
+
+    def _copy_as_markdown(self):
+        md = self._note_as_markdown()
+        display = Gdk.Display.get_default()
+        if display is not None:
+            display.get_clipboard().set(md)
+        if hasattr(self._app, '_backup_notice'):
+            self._app._backup_notice(_('Copied as Markdown'))
+
+    def _export_markdown(self):
+        title = (self._title_entry.get_text() or 'note').strip() or 'note'
+        safe = re.sub(r'[\\/:*?"<>|]+', '-', title)[:60]
+        dialog = Gtk.FileDialog(title=_('Export Markdown…'), initial_name=f'{safe}.md')
+        dialog.save(self, None, self._export_markdown_done)
+
+    def _export_markdown_done(self, dialog, result):
+        try:
+            chosen = dialog.save_finish(result)
+            if not chosen or not chosen.get_path():
+                return
+            with open(chosen.get_path(), 'w', encoding='utf-8') as f:
+                f.write(self._note_as_markdown())
+            if hasattr(self._app, '_backup_notice'):
+                self._app._backup_notice(_('Exported Markdown'))
+        except GLib.Error:
+            return
+        except OSError:
+            return
+
+    # ------------------------------------------------------------------
+    # Rich-text editor + Floating Selection Popover + Find Bar
+    # ------------------------------------------------------------------
+
+    def _build_note_editor_ui(self, main_box):
+        self._toolbar = RichTextToolbar()
+        self._toolbar.connect('format-toggled', self._on_format_toggled)
+        self._toolbar.connect('block-style-requested', self._on_block_style_requested)
+        self._toolbar.connect('clear-formatting-requested', self._on_clear_formatting)
+        self._toolbar_sep = Gtk.Separator()
+        self._toolbar.set_visible(self._format_visible())
+        self._toolbar_sep.set_visible(self._format_visible())
+        main_box.append(self._toolbar)
+        main_box.append(self._toolbar_sep)
+
+        # In-note find bar (Ctrl+F)
+        self._find_revealer = Gtk.Revealer(
+            transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
+        )
+        find_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        find_bar.add_css_class('note-find-bar')
+        self._find_entry = Gtk.SearchEntry(
+            placeholder_text=_('Find in note…'),
+            hexpand=True,
+        )
+        self._find_entry.connect('search-changed', self._on_find_changed)
+        self._find_entry.connect('activate', lambda e: self._find_step(1))
+        find_key = Gtk.EventControllerKey()
+        find_key.connect('key-pressed', self._on_find_key)
+        self._find_entry.add_controller(find_key)
+        find_bar.append(self._find_entry)
+
+        self._find_count_lbl = Gtk.Label(label='')
+        self._find_count_lbl.add_css_class('note-find-count')
+        find_bar.append(self._find_count_lbl)
+
+        prev_btn = Gtk.Button(icon_name='go-up-symbolic', tooltip_text=_('Previous match'))
+        prev_btn.add_css_class('flat')
+        prev_btn.connect('clicked', lambda b: self._find_step(-1))
+        find_bar.append(prev_btn)
+
+        next_btn = Gtk.Button(icon_name='go-down-symbolic', tooltip_text=_('Next match'))
+        next_btn.add_css_class('flat')
+        next_btn.connect('clicked', lambda b: self._find_step(1))
+        find_bar.append(next_btn)
+
+        close_find = Gtk.Button(icon_name='window-close-symbolic', tooltip_text=_('Close find bar'))
+        close_find.add_css_class('flat')
+        close_find.connect('clicked', lambda b: self._close_find_bar())
+        find_bar.append(close_find)
+
+        self._find_revealer.set_child(find_bar)
+        main_box.append(self._find_revealer)
+
+        scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        self._text_view = Gtk.TextView(
+            wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            left_margin=14, right_margin=14,
+            top_margin=10, bottom_margin=10,
+        )
+        self._text_view.add_css_class('note-text-view')
+        self._buffer = self._text_view.get_buffer()
+        _ensure_tags(self._buffer, dark=self._is_dark_theme())
+        self._buffer.connect('insert-text', self._on_before_insert_text)
+        self._buffer.connect_after('insert-text', self._on_after_insert_text)
+        self._buffer.connect('changed', self._on_content_changed)
+        self._text_view.connect('preedit-changed', self._on_preedit_changed)
+        self._buffer.connect('mark-set', self._on_cursor_moved)
+
+        # Hide selection popover on focus loss
+        text_focus = Gtk.EventControllerFocus()
+        text_focus.connect('leave', lambda c: self._hide_selection_popover())
+        self._text_view.add_controller(text_focus)
+
+        scrolled.set_child(self._text_view)
+        self._note_editor_scroll = scrolled
+
+        self._build_selection_popover()
+
+        # Read-only interactive Markdown preview
+        preview_scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        preview = Gtk.TextView(
+            editable=False, cursor_visible=False,
+            wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            left_margin=14, right_margin=14,
+            top_margin=10, bottom_margin=10,
+        )
+        preview.add_css_class('note-text-view')
+        preview.add_css_class('markdown-preview')
+        preview.set_focusable(False)
+        preview_click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
+        preview_click.connect('released', self._on_preview_clicked)
+        preview.add_controller(preview_click)
+        self._markdown_view = preview
+        preview_scroll.set_child(preview)
+
+        self._markdown_stack = Gtk.Stack(vexpand=True, hexpand=True)
+        self._markdown_stack.add_named(scrolled, 'source')
+        self._markdown_stack.add_named(preview_scroll, 'preview')
+        self._markdown_stack.set_visible_child_name('source')
+        main_box.append(self._markdown_stack)
+
+        # Compact status footer
+        status_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        status_bar.add_css_class('note-status-bar')
+        self._note_stats_lbl = Gtk.Label(xalign=0, hexpand=True)
+        self._note_stats_lbl.add_css_class('note-stats-label')
+        status_bar.append(self._note_stats_lbl)
+        main_box.append(status_bar)
+
+    def _build_selection_popover(self):
+        popover = Gtk.Popover()
+        popover.set_parent(self._text_view)
+        popover.set_autohide(False)
+        popover.set_can_focus(False)
+        popover.set_position(Gtk.PositionType.TOP)
+        popover.add_css_class('selection-format-popover')
+
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        bar.add_css_class('selection-format-bar')
+        self._selection_pop_buttons = {}
+
+        toggles = [
+            ('bold', 'format-text-bold-symbolic', _('Bold')),
+            ('italic', 'format-text-italic-symbolic', _('Italic')),
+            ('strikethrough', 'format-text-strikethrough-symbolic', _('Strikethrough')),
+            ('code', 'applications-engineering-symbolic', _('Inline code')),
+        ]
+        for fmt, icon, tip in toggles:
+            btn = Gtk.ToggleButton(
+                icon_name=icon,
+                tooltip_text=tip,
+                focus_on_click=False,
+            )
+            btn.add_css_class('flat')
+            btn.add_css_class('selection-format-btn')
+            btn.connect('toggled', self._on_selection_pop_toggled, fmt)
+            bar.append(btn)
+            self._selection_pop_buttons[fmt] = btn
+
+        bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+
+        # Quick Yellow & Green highlights
+        for hl_tag, swatch_cls, tip in (
+            ('hl-yellow', 'swatch-yellow', _('Yellow highlight')),
+            ('hl-green', 'swatch-green', _('Green highlight')),
+        ):
+            btn = Gtk.ToggleButton(tooltip_text=tip, focus_on_click=False)
+            btn.add_css_class('flat')
+            btn.add_css_class('selection-format-btn')
+            dot = Gtk.Box()
+            dot.add_css_class('swatch-dot')
+            dot.add_css_class(swatch_cls)
+            btn.set_child(dot)
+            btn.connect('toggled', self._on_selection_pop_exclusive, hl_tag, HIGHLIGHT_TAGS)
+            bar.append(btn)
+            self._selection_pop_buttons[hl_tag] = btn
+
+        # Quick Red accent text
+        fg_btn = Gtk.ToggleButton(tooltip_text=_('Red text'), focus_on_click=False)
+        fg_btn.add_css_class('flat')
+        fg_btn.add_css_class('selection-format-btn')
+        dot = Gtk.Box()
+        dot.add_css_class('swatch-dot')
+        dot.add_css_class('swatch-red')
+        fg_btn.set_child(dot)
+        fg_btn.connect('toggled', self._on_selection_pop_exclusive, 'fg-red', COLOR_TAGS)
+        bar.append(fg_btn)
+        self._selection_pop_buttons['fg-red'] = fg_btn
+
+        clear_btn = Gtk.Button(
+            icon_name='edit-clear-symbolic',
+            tooltip_text=_('Clear formatting'),
+            focus_on_click=False,
+        )
+        clear_btn.add_css_class('flat')
+        clear_btn.add_css_class('selection-format-btn')
+        clear_btn.connect('clicked', lambda b: self._on_clear_formatting(None))
+        bar.append(clear_btn)
+
+        popover.set_child(bar)
+        self._selection_popover = popover
+
+    def _on_selection_pop_toggled(self, button, fmt):
+        if self._updating_toolbar:
+            return
+        self._apply_inline_format(fmt, button.get_active())
+
+    def _on_selection_pop_exclusive(self, button, chosen_tag, group_tags):
+        if self._updating_toolbar:
+            return
+        active = button.get_active()
+        if active:
+            for tag_name in group_tags:
+                if tag_name != chosen_tag:
+                    self._apply_inline_format(tag_name, False)
+        self._apply_inline_format(chosen_tag, active)
+
+    def _schedule_selection_popover(self):
+        if self._selection_pop_timer is not None:
+            GLib.source_remove(self._selection_pop_timer)
+            self._selection_pop_timer = None
+        if (self._note.kind != 'note'
+                or self._markdown_stack.get_visible_child_name() != 'source'
+                or not self._buffer.get_has_selection()):
+            self._hide_selection_popover()
+            return
+        self._selection_pop_timer = GLib.timeout_add(120, self._show_selection_popover)
+
+    def _show_selection_popover(self):
+        self._selection_pop_timer = None
+        if (self._selection_popover is None
+                or not self._text_view.get_mapped()
+                or self._markdown_stack.get_visible_child_name() != 'source'):
+            return GLib.SOURCE_REMOVE
+        bounds = self._buffer.get_selection_bounds()
+        if not bounds:
+            self._selection_popover.popdown()
+            return GLib.SOURCE_REMOVE
+        start, end = bounds
+        if start.equal(end):
+            self._selection_popover.popdown()
+            return GLib.SOURCE_REMOVE
+
+        self._update_selection_pop_states(start)
+        loc = self._text_view.get_iter_location(start)
+        end_loc = self._text_view.get_iter_location(end)
+        wx, wy = self._text_view.buffer_to_window_coords(
+            Gtk.TextWindowType.WIDGET, loc.x, loc.y,
+        )
+        ex, ey = self._text_view.buffer_to_window_coords(
+            Gtk.TextWindowType.WIDGET, end_loc.x, end_loc.y,
+        )
+        w = self._text_view.get_width() or 360
+        h = self._text_view.get_height() or 360
+        mid_x = max(16, min(w - 16, int((wx + ex) / 2) if wy == ey else int(wx)))
+        target_y = max(4, min(h - 4, int(wy)))
+        rect = Gdk.Rectangle()
+        rect.x = mid_x
+        rect.y = target_y
+        rect.width = 1
+        rect.height = max(1, loc.height)
+        self._selection_popover.set_pointing_to(rect)
+        self._selection_popover.popup()
+        return GLib.SOURCE_REMOVE
+
+    def _hide_selection_popover(self):
+        if self._selection_pop_timer is not None:
+            GLib.source_remove(self._selection_pop_timer)
+            self._selection_pop_timer = None
+        if self._selection_popover is not None:
+            self._selection_popover.popdown()
+
+    def _update_selection_pop_states(self, start_iter):
+        if not self._selection_pop_buttons:
+            return
+        active = {
+            tag.get_property('name')
+            for tag in start_iter.get_tags()
+            if tag.get_property('name') in TAG_NAMES
+        }
+        prev = self._updating_toolbar
+        self._updating_toolbar = True
+        try:
+            for fmt, btn in self._selection_pop_buttons.items():
+                btn.set_active(fmt in active)
+        finally:
+            self._updating_toolbar = prev
+
+    def _open_find_bar(self):
+        if self._note.kind != 'note':
+            return
+        if self._markdown_preview_button.get_active():
+            self._markdown_preview_button.set_active(False)
+        self._find_revealer.set_reveal_child(True)
+        self._find_entry.grab_focus()
+        self._find_entry.select_region(0, -1)
+        self._run_find()
+
+    def _close_find_bar(self):
+        if not hasattr(self, '_find_revealer'):
+            return
+        self._find_revealer.set_reveal_child(False)
+        self._clear_find_highlights()
+        self._find_count_lbl.set_label('')
+        self._text_view.grab_focus()
+
+    def _on_find_key(self, controller, keyval, keycode, state):
+        if keyval == Gdk.KEY_Escape:
+            self._close_find_bar()
+            return Gdk.EVENT_STOP
+        return Gdk.EVENT_PROPAGATE
+
+    def _on_find_changed(self, entry):
+        self._run_find()
+
+    def _clear_find_highlights(self):
+        start = self._buffer.get_start_iter()
+        end = self._buffer.get_end_iter()
+        for name in ('find-match', 'find-current'):
+            tag = self._buffer.get_tag_table().lookup(name)
+            if tag is not None:
+                self._buffer.remove_tag(tag, start, end)
+        self._find_matches = []
+        self._find_index = -1
+
+    def _run_find(self):
+        self._clear_find_highlights()
+        query = self._find_entry.get_text() if hasattr(self, '_find_entry') else ''
+        if not query:
+            self._find_count_lbl.set_label('')
+            return
+        text = self._buffer.get_text(
+            self._buffer.get_start_iter(), self._buffer.get_end_iter(), True,
+        )
+        pattern = re.escape(query)
+        matches = [(m.start(), m.end()) for m in re.finditer(pattern, text, re.IGNORECASE)]
+        match_tag = self._buffer.get_tag_table().lookup('find-match')
+        for s_off, e_off in matches:
+            if match_tag is not None:
+                self._buffer.apply_tag(
+                    match_tag,
+                    self._buffer.get_iter_at_offset(s_off),
+                    self._buffer.get_iter_at_offset(e_off),
+                )
+        self._find_matches = matches
+        if not matches:
+            self._find_count_lbl.set_label(_('No matches'))
+            return
+        self._find_index = 0
+        self._highlight_current_match()
+
+    def _find_step(self, delta: int):
+        if not self._find_matches:
+            self._run_find()
+            return
+        self._find_index = (self._find_index + delta) % len(self._find_matches)
+        self._highlight_current_match()
+
+    def _highlight_current_match(self):
+        cur_tag = self._buffer.get_tag_table().lookup('find-current')
+        if cur_tag is not None:
+            self._buffer.remove_tag(
+                cur_tag, self._buffer.get_start_iter(), self._buffer.get_end_iter(),
+            )
+        if not (0 <= self._find_index < len(self._find_matches)):
+            return
+        s_off, e_off = self._find_matches[self._find_index]
+        s_iter = self._buffer.get_iter_at_offset(s_off)
+        e_iter = self._buffer.get_iter_at_offset(e_off)
+        if cur_tag is not None:
+            self._buffer.apply_tag(cur_tag, s_iter, e_iter)
+        self._text_view.scroll_to_iter(s_iter, 0.15, False, 0.0, 0.5)
+        self._find_count_lbl.set_label(
+            f'{self._find_index + 1}/{len(self._find_matches)}'
+        )
+
+    def _update_note_stats(self):
+        if self._note.kind != 'note' or not hasattr(self, '_note_stats_lbl'):
+            return
+        text = self._buffer.get_text(
+            self._buffer.get_start_iter(), self._buffer.get_end_iter(), True,
+        )
+        stats = count_text_stats(text)
+        self._note_stats_lbl.set_label(
+            _('{chars} chars · {lines} lines').format(
+                chars=stats['chars'], lines=stats['lines'],
+            )
+        )
+
+    def _on_before_insert_text(self, buf, location, text, length):
+        self._insert_start_offset = location.get_offset()
+
+    def _on_after_insert_text(self, buf, location, text, length):
+        if (self._loading_buffer or self._composing
+                or not self._pending_formats or not text):
+            return
+        self._applying_pending = True
+        try:
+            start = buf.get_iter_at_offset(self._insert_start_offset)
+            end = location.copy()
+            for tag_name in list(self._pending_formats):
+                if tag_name in TAG_NAMES:
+                    tag = buf.get_tag_table().lookup(tag_name)
+                    if tag is not None:
+                        buf.apply_tag(tag, start, end)
+        finally:
+            self._applying_pending = False
 
     def _open_main_window(self, button=None):
         self._app.show_main_window()
@@ -549,6 +1061,8 @@ xlib.XCloseDisplay(dpy)
         if latest is not None:
             self._note.pinned = latest.pinned
             self._update_pin_ui()
+        if self._note.kind == 'plan':
+            self._update_focus_ui()
 
     def _on_pin_toggled(self, toggle):
         if self._updating_pin:
@@ -574,28 +1088,66 @@ xlib.XCloseDisplay(dpy)
         finally:
             self._updating_pin = False
 
+    def _refresh_markdown_preview(self):
+        source = self._buffer.get_text(
+            self._buffer.get_start_iter(),
+            self._buffer.get_end_iter(), True,
+        )
+        self._preview_interactive = render_markdown_interactive(
+            self._markdown_view.get_buffer(), source, dark=self._is_dark_theme(),
+        )
+
     def _toggle_markdown_preview(self, button):
         if self._note.kind != 'note':
             return
         enabled = button.get_active()
         if enabled:
-            source = self._buffer.get_text(
-                self._buffer.get_start_iter(),
-                self._buffer.get_end_iter(), True,
-            )
-            render_markdown(self._markdown_view.get_buffer(), source)
+            self._hide_selection_popover()
+            if hasattr(self, '_find_revealer') and self._find_revealer.get_reveal_child():
+                self._close_find_bar()
+            self._refresh_markdown_preview()
             self._markdown_stack.set_visible_child_name('preview')
         else:
             self._markdown_stack.set_visible_child_name('source')
             self._text_view.grab_focus()
-        # Markdown preview remains read-only; rich-text formatting controls
-        # are hidden while previewing and not modified in persistent settings.
         self._toolbar.set_visible(not enabled and self._format_visible())
         self._toolbar_sep.set_visible(not enabled and self._format_visible())
         button.set_icon_name('document-edit-symbolic' if enabled
                              else 'view-reveal-symbolic')
         button.set_tooltip_text(_('Edit Markdown') if enabled
-                                else _('Preview Markdown'))
+                                else f"{_('Preview Markdown')} (Ctrl+Shift+M)")
+
+    def _on_preview_clicked(self, gesture, n_press, x, y):
+        bx, by = self._markdown_view.window_to_buffer_coords(
+            Gtk.TextWindowType.WIDGET, int(x), int(y),
+        )
+        ok, it = self._markdown_view.get_iter_at_location(bx, by)
+        if not ok:
+            return
+        offset = it.get_offset()
+        for start_off, end_off, line_idx, _checked in self._preview_interactive.get('checkboxes', []):
+            if start_off <= offset <= end_off + 1:
+                source = self._buffer.get_text(
+                    self._buffer.get_start_iter(), self._buffer.get_end_iter(), True,
+                )
+                updated = toggle_markdown_checkbox(source, line_idx)
+                if updated != source:
+                    self._loading_buffer = True
+                    try:
+                        self._buffer.set_text(updated)
+                    finally:
+                        self._loading_buffer = False
+                    self._save_note()
+                    self._refresh_markdown_preview()
+                return
+        for start_off, end_off, url in self._preview_interactive.get('links', []):
+            if start_off <= offset <= end_off:
+                Gtk.UriLauncher.new(url).launch(self, None, None)
+                return
+
+    # ------------------------------------------------------------------
+    # Plan checklist UI + Priority + Sort + Pomodoro Focus
+    # ------------------------------------------------------------------
 
     def _build_plan_ui(self, parent):
         self._plan_items = []
@@ -605,16 +1157,31 @@ xlib.XCloseDisplay(dpy)
         self._plan_editing_uid = None
         self._plan_pending_uid = None
 
-        footer_summary = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        footer_summary = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         footer_summary.add_css_class('plan-footer-summary')
         self._plan_progress = Gtk.Label(xalign=0, hexpand=True)
         self._plan_progress.add_css_class('plan-progress')
         footer_summary.append(self._plan_progress)
 
+        self._plan_focus_pill = Gtk.Button()
+        self._plan_focus_pill.add_css_class('flat')
+        self._plan_focus_pill.add_css_class('plan-focus-pill')
+        self._plan_focus_pill.set_tooltip_text(_('Stop focus'))
+        self._plan_focus_pill.set_visible(False)
+        self._plan_focus_pill.connect('clicked', self._on_stop_focus_clicked)
+        footer_summary.append(self._plan_focus_pill)
+
         self._plan_pct_badge = Gtk.Label(label='')
         self._plan_pct_badge.add_css_class('plan-progress-badge')
         self._plan_pct_badge.set_visible(False)
         footer_summary.append(self._plan_pct_badge)
+
+        self._plan_sort_btn = Gtk.Button(icon_name='view-sort-descending-symbolic')
+        self._plan_sort_btn.add_css_class('flat')
+        self._plan_sort_btn.add_css_class('plan-sort-btn')
+        self._plan_sort_btn.set_tooltip_text(_('Sort tasks'))
+        self._plan_sort_btn.connect('clicked', self._plan_sort)
+        footer_summary.append(self._plan_sort_btn)
 
         self._plan_undo_button = Gtk.Button(icon_name='edit-undo-symbolic')
         self._plan_undo_button.add_css_class('flat')
@@ -642,7 +1209,6 @@ xlib.XCloseDisplay(dpy)
         self._plan_fold.connect('toggled', self._plan_fold_toggled)
         footer_summary.append(self._plan_fold)
 
-        # One scrollable surface; a small plus floats in the bottom corner.
         scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
         self._plan_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         self._plan_box.add_css_class('plan-items')
@@ -667,8 +1233,6 @@ xlib.XCloseDisplay(dpy)
         overlay.add_overlay(add_btn)
         parent.append(overlay)
 
-        # Keep title immediately followed by checklist items. Progress,
-        # collapse-completed and undo controls live at the bottom instead.
         footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         footer.add_css_class('plan-footer')
         self._plan_progress_bar = Gtk.ProgressBar()
@@ -678,8 +1242,6 @@ xlib.XCloseDisplay(dpy)
         parent.append(footer)
 
     def _plan_blank_clicked(self, gesture, count, x, y):
-        # Only a click on the empty surface commits editing; clicking text
-        # itself should begin (not immediately finish) inline editing.
         picked = self._plan_box.pick(x, y, Gtk.PickFlags.DEFAULT)
         if picked is self._plan_box or picked is None:
             for uid, widgets in list(self._plan_widgets.items()):
@@ -725,6 +1287,8 @@ xlib.XCloseDisplay(dpy)
                 self._plan_pct_badge.set_label(f'{pct}%')
                 self._plan_pct_badge.remove_css_class('plan-all-done-badge')
                 self._plan_pct_badge.set_visible(True)
+        if hasattr(self, '_plan_sort_btn'):
+            self._plan_sort_btn.set_sensitive(total > 1)
         self._plan_fold.set_sensitive(done > 0)
         self._plan_progress_bar.set_fraction(done / total if total else 0)
 
@@ -741,6 +1305,96 @@ xlib.XCloseDisplay(dpy)
             settings.set_boolean('hide-completed', toggle.get_active())
         self._plan_refresh()
 
+    def _plan_sort(self, button=None):
+        if len(self._plan_items) < 2:
+            return
+        self._plan_items = sort_plan_items(self._plan_items)
+        self._plan_refresh()
+        self._on_content_changed()
+
+    def _plan_cycle_priority(self, button, uid):
+        item = self._plan_find(uid)
+        if item is None:
+            return
+        item['priority'] = cycle_priority(item.get('priority', 'normal'))
+        self._plan_refresh()
+        self._on_content_changed()
+
+    def _on_stop_focus_clicked(self, button=None):
+        if hasattr(self._app, 'stop_task_focus'):
+            self._app.stop_task_focus(self._note.id, complete_item=False)
+
+    def _plan_open_focus_menu(self, button, uid):
+        item = self._plan_find(uid)
+        if item is None or item['done']:
+            return
+        popover = Gtk.Popover()
+        popover.set_parent(button)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.set_margin_top(6)
+        box.set_margin_bottom(6)
+        box.set_margin_start(6)
+        box.set_margin_end(6)
+
+        active = (self._app.get_task_focus(self._note.id)
+                  if hasattr(self._app, 'get_task_focus') else None)
+        if active and active.get('item_id') == uid:
+            stop_btn = Gtk.Button(label=_('Stop focus'))
+            stop_btn.add_css_class('destructive-action')
+            stop_btn.connect('clicked', lambda b: (popover.popdown(), self._on_stop_focus_clicked()))
+            box.append(stop_btn)
+        else:
+            for mins, label_txt in ((15, _('15 min')), (25, _('25 min')), (45, _('45 min'))):
+                b = Gtk.Button(label=f'⏱ {label_txt}')
+                b.add_css_class('flat')
+                b.connect('clicked', self._on_start_focus_choice, popover, uid, mins)
+                box.append(b)
+
+        popover.set_child(box)
+        popover.connect('closed', lambda obj: obj.unparent())
+        popover.popup()
+
+    def _on_start_focus_choice(self, button, popover, uid, minutes):
+        popover.popdown()
+        if hasattr(self, '_auto_save'):
+            self._auto_save.save_now()
+        if hasattr(self._app, 'start_task_focus'):
+            self._app.start_task_focus(self._note.id, uid, minutes)
+
+    def _update_focus_ui(self):
+        if self._note.kind != 'plan' or not hasattr(self, '_plan_focus_pill'):
+            return
+        session = (self._app.get_task_focus(self._note.id)
+                   if hasattr(self._app, 'get_task_focus') else None)
+        if session is None:
+            self._plan_focus_pill.set_visible(False)
+            if self._focus_tick_id is not None:
+                GLib.source_remove(self._focus_tick_id)
+                self._focus_tick_id = None
+            return
+        self._refresh_focus_countdown_label(session)
+        self._plan_focus_pill.set_visible(True)
+        if self._focus_tick_id is None:
+            self._focus_tick_id = GLib.timeout_add_seconds(1, self._on_focus_tick)
+
+    def _refresh_focus_countdown_label(self, session):
+        rem_sec = max(0, int((session['end_ms'] - int(time.time() * 1000)) / 1000))
+        mins, secs = divmod(rem_sec, 60)
+        self._plan_focus_pill.set_label(f'⏱ {mins:02d}:{secs:02d}')
+
+    def _on_focus_tick(self):
+        if self._note.kind != 'plan':
+            self._focus_tick_id = None
+            return GLib.SOURCE_REMOVE
+        session = (self._app.get_task_focus(self._note.id)
+                   if hasattr(self._app, 'get_task_focus') else None)
+        if session is None:
+            self._plan_focus_pill.set_visible(False)
+            self._focus_tick_id = None
+            return GLib.SOURCE_REMOVE
+        self._refresh_focus_countdown_label(session)
+        return GLib.SOURCE_CONTINUE
+
     def _plan_refresh(self):
         if self._plan_refresh_busy:
             return
@@ -752,8 +1406,6 @@ xlib.XCloseDisplay(dpy)
             self._plan_refresh_busy = False
 
     def _plan_render_items(self):
-        # Focus-leave signals can fire while removing old GTK rows.
-        # The refresh guard prevents reentrant modification of the widget tree.
         child = self._plan_box.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
@@ -761,15 +1413,21 @@ xlib.XCloseDisplay(dpy)
             child = nxt
         self._plan_widgets = {}
         collapsed = self._plan_fold.get_active()
+        focus_session = (self._app.get_task_focus(self._note.id)
+                         if hasattr(self._app, 'get_task_focus') else None)
+        focused_id = focus_session.get('item_id') if focus_session else None
 
         for item in self._plan_items:
             if collapsed and item['done']:
                 continue
             uid = item['id']
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+            priority = item.get('priority', 'normal')
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
             row.add_css_class('plan-item')
             if item['done']:
                 row.add_css_class('plan-item-done')
+            elif priority in ('high', 'medium'):
+                row.add_css_class(f'plan-priority-{priority}')
 
             check = Gtk.CheckButton()
             check.set_active(item['done'])
@@ -781,7 +1439,6 @@ xlib.XCloseDisplay(dpy)
             label.set_markup(self._plan_markup(item))
             label.add_css_class('plan-label')
 
-            # Clicking text edits; dragging the same text moves the entire row.
             text_btn = Gtk.Button()
             text_btn.set_child(label)
             text_btn.set_hexpand(True)
@@ -807,11 +1464,41 @@ xlib.XCloseDisplay(dpy)
             entry.connect('changed', self._plan_text_changed, uid, label)
             entry.get_delegate().connect('preedit-changed', self._on_preedit_changed)
             entry.connect('activate', self._plan_enter, uid)
+            entry_key = Gtk.EventControllerKey()
+            entry_key.connect('key-pressed', self._plan_entry_key_pressed, uid, entry)
+            entry.add_controller(entry_key)
             focus = Gtk.EventControllerFocus()
             focus.connect('leave', lambda controller, key=uid: self._plan_finish_edit(None, key))
             entry.add_controller(focus)
             row.append(entry)
             self._plan_widgets[uid] = (label, entry)
+
+            prio_tip = {
+                'high': _('High priority'),
+                'medium': _('Medium priority'),
+                'normal': _('Cycle priority'),
+            }.get(priority, _('Cycle priority'))
+            prio_btn = Gtk.Button(tooltip_text=prio_tip)
+            prio_btn.add_css_class('flat')
+            prio_btn.add_css_class('plan-priority-btn')
+            if priority in ('high', 'medium'):
+                prio_btn.add_css_class(f'plan-priority-btn-{priority}')
+            dot = Gtk.Box()
+            dot.add_css_class('plan-priority-dot')
+            dot.add_css_class(f'plan-priority-dot-{priority}')
+            prio_btn.set_child(dot)
+            prio_btn.connect('clicked', self._plan_cycle_priority, uid)
+            row.append(prio_btn)
+
+            if not item['done']:
+                focus_btn = Gtk.Button(icon_name='alarm-symbolic')
+                focus_btn.add_css_class('flat')
+                focus_btn.add_css_class('plan-focus-btn')
+                if uid == focused_id:
+                    focus_btn.add_css_class('plan-focus-btn-active')
+                focus_btn.set_tooltip_text(_('Focus timer'))
+                focus_btn.connect('clicked', self._plan_open_focus_menu, uid)
+                row.append(focus_btn)
 
             date_btn = Gtk.Button(icon_name='x-office-calendar-symbolic')
             date_btn.add_css_class('flat')
@@ -830,6 +1517,48 @@ xlib.XCloseDisplay(dpy)
             row.append(delete)
             self._plan_box.append(row)
         self._plan_progress_update()
+
+    def _plan_entry_key_pressed(self, controller, keyval, keycode, state, uid, entry):
+        mods = state & Gtk.accelerator_get_default_mod_mask()
+        if mods == Gdk.ModifierType.ALT_MASK and keyval in (Gdk.KEY_Up, Gdk.KEY_Down):
+            delta = -1 if keyval == Gdk.KEY_Up else 1
+            self._plan_move_item(uid, delta)
+            return Gdk.EVENT_STOP
+        if not mods and keyval in (Gdk.KEY_Up, Gdk.KEY_Down):
+            visible_ids = [i['id'] for i in self._plan_items if i['id'] in self._plan_widgets]
+            if uid in visible_ids:
+                idx = visible_ids.index(uid)
+                nxt = idx - 1 if keyval == Gdk.KEY_Up else idx + 1
+                if 0 <= nxt < len(visible_ids):
+                    target_uid = visible_ids[nxt]
+                    self._plan_finish_edit(entry, uid)
+                    GLib.idle_add(self._plan_activate_editor, target_uid)
+                    return Gdk.EVENT_STOP
+        if keyval == Gdk.KEY_BackSpace and not entry.get_text():
+            visible_ids = [i['id'] for i in self._plan_items if i['id'] in self._plan_widgets]
+            prev_uid = None
+            if uid in visible_ids:
+                idx = visible_ids.index(uid)
+                if idx > 0:
+                    prev_uid = visible_ids[idx - 1]
+            self._plan_delete(None, uid)
+            if prev_uid:
+                GLib.idle_add(self._plan_activate_editor, prev_uid)
+            return Gdk.EVENT_STOP
+        return Gdk.EVENT_PROPAGATE
+
+    def _plan_move_item(self, uid, delta):
+        idx = next((i for i, item in enumerate(self._plan_items) if item['id'] == uid), None)
+        if idx is None:
+            return
+        new_idx = idx + delta
+        if not (0 <= new_idx < len(self._plan_items)):
+            return
+        item = self._plan_items.pop(idx)
+        self._plan_items.insert(new_idx, item)
+        self._plan_refresh()
+        self._on_content_changed()
+        GLib.idle_add(self._plan_activate_editor, uid)
 
     def _plan_drag_prepare(self, source, x, y, uid):
         return Gdk.ContentProvider.new_for_value(uid)
@@ -893,7 +1622,6 @@ xlib.XCloseDisplay(dpy)
         if item is None:
             return
         item['done'] = check.get_active()
-        # Update background, strikethrough and fold visibility atomically.
         self._plan_refresh()
         self._on_content_changed()
 
@@ -905,8 +1633,6 @@ xlib.XCloseDisplay(dpy)
             self._on_content_changed()
 
     def _plan_start_edit(self, button, uid):
-        # A Gtk.Button may still be dispatching a double-click. Do not hide
-        # its own widget during the clicked signal; defer it to the main loop.
         GLib.idle_add(self._plan_activate_editor, uid)
 
     def _plan_activate_editor(self, uid):
@@ -921,7 +1647,6 @@ xlib.XCloseDisplay(dpy)
         if entry.get_visible():
             entry.grab_focus()
             return GLib.SOURCE_REMOVE
-        # Finish the previous editor without destroying widgets in focus signals.
         previous = self._plan_editing_uid
         if previous and previous != uid:
             self._plan_finish_edit(None, previous)
@@ -937,7 +1662,6 @@ xlib.XCloseDisplay(dpy)
         add_next = item is not None and bool(item['text'].strip())
         self._plan_finish_edit(entry, uid)
         if add_next:
-            # The current entry has stopped editing before the next is created.
             self._plan_add(None)
 
     def _plan_finish_edit(self, entry, uid):
@@ -949,15 +1673,12 @@ xlib.XCloseDisplay(dpy)
         label, field = widgets
         if not field.get_visible():
             return
-        # Disable the editor before focus changes can dispatch another leave.
         field.set_visible(False)
         label.get_parent().set_visible(True)
         if self._plan_editing_uid == uid:
             self._plan_editing_uid = None
         item = self._plan_find(uid)
         if item is not None and not item['text'].strip():
-            # Removing a Gtk.Entry directly from its own focus-out callback
-            # can cause GTK criticals/crashes. Drop the draft after dispatch.
             GLib.idle_add(self._plan_remove_empty_draft, uid)
         else:
             self._on_content_changed()
@@ -977,14 +1698,11 @@ xlib.XCloseDisplay(dpy)
         return GLib.SOURCE_REMOVE
 
     def _plan_add(self, button):
-        # Two clicks may arrive before the first editor has been focused by
-        # the next GTK idle iteration. Reuse that pending draft.
         if self._plan_pending_uid:
             pending = self._plan_find(self._plan_pending_uid)
             if pending is not None and not pending['text'].strip():
                 return
             self._plan_pending_uid = None
-        # A repeated tap must not destroy a still-focused empty draft.
         for uid, (label, entry) in list(self._plan_widgets.items()):
             if entry.get_visible():
                 item = self._plan_find(uid)
@@ -1001,7 +1719,6 @@ xlib.XCloseDisplay(dpy)
     def _plan_delete(self, button, uid):
         for index, item in enumerate(self._plan_items):
             if item['id'] == uid:
-                # Preserve full metadata and order (including due date).
                 self._plan_undo_stack.append((index, dict(item)))
                 self._plan_undo_stack = self._plan_undo_stack[-20:]
                 self._plan_items.pop(index)
@@ -1020,13 +1737,16 @@ xlib.XCloseDisplay(dpy)
         self._plan_refresh()
         self._on_content_changed()
 
+    # ------------------------------------------------------------------
+    # Colors, saving, formatting, tags, shortcuts
+    # ------------------------------------------------------------------
+
     def _format_visible(self):
         settings = self._app._get_settings()
         return settings.get_boolean('show-format-toolbar') if settings else False
 
     def _toggle_format_toolbar(self, button):
         if self._markdown_preview_button.get_active():
-            # Preview never changes the rich-text source or formatting state.
             return
         visible = not self._toolbar.get_visible()
         self._toolbar.set_visible(visible)
@@ -1069,13 +1789,24 @@ xlib.XCloseDisplay(dpy)
         if self._note.kind == 'plan':
             self._plan_items = parse_items(self._note.content)
             self._plan_refresh()
-        elif self._note.content:
-            deserialize_to_buffer(self._buffer, self._note.content)
+            self._update_focus_ui()
+        else:
+            self._loading_buffer = True
+            try:
+                if self._note.content:
+                    deserialize_to_buffer(
+                        self._buffer, self._note.content, dark=self._is_dark_theme(),
+                    )
+                else:
+                    self._buffer.set_text('')
+                    _ensure_tags(self._buffer, dark=self._is_dark_theme())
+            finally:
+                self._loading_buffer = False
+            self._update_note_stats()
         self._update_tags_bar()
         self._update_pin_ui()
 
     def _apply_color(self, color_name):
-        # Remove old color classes
         for c in COLOR_NAMES:
             self.remove_css_class(f'note-color-{c}')
         self.add_css_class(f'note-color-{color_name}')
@@ -1096,10 +1827,13 @@ xlib.XCloseDisplay(dpy)
             self._app.island_bridge.update_note(self._note, items)
 
     def _on_content_changed(self, *args):
+        if self._note.kind == 'note':
+            self._update_note_stats()
         if hasattr(self, '_auto_save'):
             self._auto_save.trigger()
 
     def _on_preedit_changed(self, widget, text):
+        self._composing = bool(text)
         if hasattr(self, '_auto_save'):
             self._auto_save.set_composing(bool(text))
 
@@ -1119,73 +1853,175 @@ xlib.XCloseDisplay(dpy)
             self._app.island_bridge.update_note(self._note, items)
 
     def _on_cursor_moved(self, buffer, iter_, mark):
-        if mark.get_name() == 'insert':
+        name = mark.get_name()
+        if name == 'insert' and not self._applying_pending:
+            self._pending_formats = {
+                t.get_property('name')
+                for t in iter_.get_tags()
+                if t.get_property('name') in TAG_NAMES
+            }
             self._update_toolbar_state()
+        if name in ('insert', 'selection_bound'):
+            self._schedule_selection_popover()
 
     def _update_toolbar_state(self):
         insert = self._buffer.get_iter_at_mark(self._buffer.get_insert())
-        active = set()
+        if self._buffer.get_has_selection():
+            start, _end = self._buffer.get_selection_bounds()
+            active = {
+                t.get_property('name')
+                for t in start.get_tags()
+                if t.get_property('name') in TAG_NAMES
+            }
+        else:
+            active = set(self._pending_formats)
         for tag in insert.get_tags():
             name = tag.get_property('name')
-            if name in TAG_NAMES or name == 'bullet':
+            if name in _BLOCK_TAG_NAMES:
                 active.add(name)
         self._toolbar.update_state(active)
 
-    def _on_format_toggled(self, toolbar, format_name, is_active):
-        if format_name == 'bullet':
-            self._toggle_bullet()
-            return
-
-        bounds = self._buffer.get_selection_bounds()
-        if not bounds:
-            return
-
-        start, end = bounds
+    def _apply_inline_format(self, format_name: str, is_active: bool):
         tag = self._buffer.get_tag_table().lookup(format_name)
         if tag is None:
             return
-
-        if is_active:
-            self._buffer.apply_tag(tag, start, end)
+        bounds = self._buffer.get_selection_bounds()
+        if bounds:
+            start, end = bounds
+            self._buffer.begin_user_action()
+            try:
+                if is_active:
+                    self._buffer.apply_tag(tag, start, end)
+                else:
+                    self._buffer.remove_tag(tag, start, end)
+            finally:
+                self._buffer.end_user_action()
+            self._update_toolbar_state()
+            if self._selection_popover and self._selection_popover.get_visible():
+                self._update_selection_pop_states(start)
+            self._on_content_changed()
         else:
-            self._buffer.remove_tag(tag, start, end)
+            if is_active:
+                if format_name in HIGHLIGHT_TAGS:
+                    self._pending_formats -= HIGHLIGHT_TAGS
+                elif format_name in COLOR_TAGS:
+                    self._pending_formats -= COLOR_TAGS
+                self._pending_formats.add(format_name)
+            else:
+                self._pending_formats.discard(format_name)
+            self._update_toolbar_state()
 
+    def _on_format_toggled(self, toolbar, format_name, is_active):
+        if format_name == 'bullet':
+            self._toggle_block_style('bullet')
+            return
+        self._apply_inline_format(format_name, is_active)
+
+    def _on_block_style_requested(self, toolbar, block_type):
+        self._toggle_block_style(block_type)
+
+    def _on_clear_formatting(self, toolbar=None):
+        self._pending_formats.clear()
+        bounds = self._buffer.get_selection_bounds()
+        self._buffer.begin_user_action()
+        try:
+            if bounds:
+                start, end = bounds
+                for name in TAG_NAMES:
+                    tag = self._buffer.get_tag_table().lookup(name)
+                    if tag is not None:
+                        self._buffer.remove_tag(tag, start, end)
+            else:
+                insert = self._buffer.get_iter_at_mark(self._buffer.get_insert())
+                line_num = insert.get_line()
+                _, line_start = self._buffer.get_iter_at_line(line_num)
+                _, line_end = self._buffer.get_iter_at_line(line_num)
+                if not line_end.ends_line():
+                    line_end.forward_to_line_end()
+                for btype in ('h1', 'h2', 'quote'):
+                    tag = self._buffer.get_tag_table().lookup(btype)
+                    if tag is not None:
+                        self._buffer.remove_tag(tag, line_start, line_end)
+        finally:
+            self._buffer.end_user_action()
+        self._update_toolbar_state()
+        self._hide_selection_popover()
         self._on_content_changed()
 
-    def _toggle_bullet(self):
-        insert = self._buffer.get_iter_at_mark(self._buffer.get_insert())
-        line_num = insert.get_line()
-
-        bullet_tag = self._buffer.get_tag_table().lookup('bullet')
-        if bullet_tag is None:
-            return
-
-        # Get line bounds by line number (safe across modifications)
+    def _line_bounds(self, line_num: int):
         _, line_start = self._buffer.get_iter_at_line(line_num)
         _, line_end = self._buffer.get_iter_at_line(line_num)
         if not line_end.ends_line():
             line_end.forward_to_line_end()
+        return line_start, line_end
 
-        if line_start.has_tag(bullet_tag):
-            self._buffer.remove_tag(bullet_tag, line_start, line_end)
-            text = self._buffer.get_text(line_start, line_end, True)
-            if text.startswith('\u2022 '):
-                _, prefix_end = self._buffer.get_iter_at_line(line_num)
-                prefix_end.forward_chars(2)
-                _, delete_start = self._buffer.get_iter_at_line(line_num)
-                self._buffer.delete(delete_start, prefix_end)
-        else:
-            # Insert bullet prefix first
-            _, line_start = self._buffer.get_iter_at_line(line_num)
-            self._buffer.insert(line_start, '\u2022 ')
-            # Re-fetch iterators after modification
-            _, line_start = self._buffer.get_iter_at_line(line_num)
-            _, line_end = self._buffer.get_iter_at_line(line_num)
-            if not line_end.ends_line():
-                line_end.forward_to_line_end()
-            self._buffer.apply_tag(bullet_tag, line_start, line_end)
+    def _next_ordered_number(self, line_num: int) -> int:
+        if line_num <= 0:
+            return 1
+        prev_start, prev_end = self._line_bounds(line_num - 1)
+        ordered_tag = self._buffer.get_tag_table().lookup('ordered')
+        if ordered_tag and prev_start.has_tag(ordered_tag):
+            prev_text = self._buffer.get_text(prev_start, prev_end, True)
+            m = _ORDERED_LINE_RE.match(prev_text)
+            if m:
+                return int(m.group(1)) + 1
+        return 1
 
+    def _toggle_block_style(self, block_type: str):
+        if block_type not in _BLOCK_TAG_NAMES:
+            return
+        insert = self._buffer.get_iter_at_mark(self._buffer.get_insert())
+        line_num = insert.get_line()
+        line_start, line_end = self._line_bounds(line_num)
+
+        active_type = None
+        for btype in _BLOCK_TAG_NAMES:
+            tag = self._buffer.get_tag_table().lookup(btype)
+            if tag and line_start.has_tag(tag):
+                active_type = btype
+                break
+
+        self._buffer.begin_user_action()
+        try:
+            # Remove existing block tag and list prefix if switching away
+            if active_type is not None:
+                old_tag = self._buffer.get_tag_table().lookup(active_type)
+                if old_tag:
+                    self._buffer.remove_tag(old_tag, line_start, line_end)
+                text = self._buffer.get_text(line_start, line_end, True)
+                if active_type == 'bullet' and text.startswith('\u2022 '):
+                    _, p_end = self._buffer.get_iter_at_line(line_num)
+                    p_end.forward_chars(2)
+                    _, p_start = self._buffer.get_iter_at_line(line_num)
+                    self._buffer.delete(p_start, p_end)
+                elif active_type == 'ordered':
+                    m = _ORDERED_LINE_RE.match(text)
+                    if m:
+                        _, p_end = self._buffer.get_iter_at_line(line_num)
+                        p_end.forward_chars(m.end())
+                        _, p_start = self._buffer.get_iter_at_line(line_num)
+                        self._buffer.delete(p_start, p_end)
+
+            if active_type != block_type:
+                if block_type == 'bullet':
+                    _, p_start = self._buffer.get_iter_at_line(line_num)
+                    self._buffer.insert(p_start, '\u2022 ')
+                elif block_type == 'ordered':
+                    num = self._next_ordered_number(line_num)
+                    _, p_start = self._buffer.get_iter_at_line(line_num)
+                    self._buffer.insert(p_start, f'{num}. ')
+                new_start, new_end = self._line_bounds(line_num)
+                new_tag = self._buffer.get_tag_table().lookup(block_type)
+                if new_tag:
+                    self._buffer.apply_tag(new_tag, new_start, new_end)
+        finally:
+            self._buffer.end_user_action()
+
+        self._update_toolbar_state()
         self._on_content_changed()
+
+    def _toggle_bullet(self):
+        self._toggle_block_style('bullet')
 
     def _on_trash(self, btn):
         self._auto_save.save_now()
@@ -1227,7 +2063,6 @@ xlib.XCloseDisplay(dpy)
         self._app.emit('note-changed', self._note.id)
 
     def _update_tags_bar(self):
-        # Clear existing
         child = self._tags_bar.get_first_child()
         while child:
             next_child = child.get_next_sibling()
@@ -1249,16 +2084,35 @@ xlib.XCloseDisplay(dpy)
         if self._note.kind == 'plan':
             return
         action_group = Gio.SimpleActionGroup()
-        actions = [
+        format_actions = [
             ('bold', self._action_format, 'bold'),
             ('italic', self._action_format, 'italic'),
             ('underline', self._action_format, 'underline'),
             ('strikethrough', self._action_format, 'strikethrough'),
+            ('code', self._action_format, 'code'),
+            ('highlight', self._action_format, 'hl-yellow'),
         ]
-        for name, callback, fmt in actions:
+        for name, callback, fmt in format_actions:
             action = Gio.SimpleAction.new(name, None)
             action.connect('activate', callback, fmt)
             action_group.add_action(action)
+
+        clear_action = Gio.SimpleAction.new('clear-format', None)
+        clear_action.connect('activate', lambda a, p: self._on_clear_formatting())
+        action_group.add_action(clear_action)
+
+        find_action = Gio.SimpleAction.new('find', None)
+        find_action.connect('activate', lambda a, p: self._open_find_bar())
+        action_group.add_action(find_action)
+
+        preview_action = Gio.SimpleAction.new('toggle-preview', None)
+        preview_action.connect(
+            'activate',
+            lambda a, p: self._markdown_preview_button.set_active(
+                not self._markdown_preview_button.get_active()
+            ),
+        )
+        action_group.add_action(preview_action)
 
         self.insert_action_group('win', action_group)
 
@@ -1266,23 +2120,22 @@ xlib.XCloseDisplay(dpy)
         self._app.set_accels_for_action('win.italic', ['<Control>i'])
         self._app.set_accels_for_action('win.underline', ['<Control>u'])
         self._app.set_accels_for_action('win.strikethrough', ['<Control>d'])
+        self._app.set_accels_for_action('win.code', ['<Control><Shift>c'])
+        self._app.set_accels_for_action('win.highlight', ['<Control><Shift>h'])
+        self._app.set_accels_for_action('win.clear-format', ['<Control>backslash'])
+        self._app.set_accels_for_action('win.find', ['<Control>f'])
+        self._app.set_accels_for_action('win.toggle-preview', ['<Control><Shift>m'])
 
     def _action_format(self, action, param, format_name):
         bounds = self._buffer.get_selection_bounds()
-        if not bounds:
-            return
-
-        start, end = bounds
-        tag = self._buffer.get_tag_table().lookup(format_name)
-        if tag is None:
-            return
-
-        if start.has_tag(tag):
-            self._buffer.remove_tag(tag, start, end)
+        if bounds:
+            start, _end = bounds
+            tag = self._buffer.get_tag_table().lookup(format_name)
+            if tag is None:
+                return
+            self._apply_inline_format(format_name, not start.has_tag(tag))
         else:
-            self._buffer.apply_tag(tag, start, end)
-        self._update_toolbar_state()
-        self._on_content_changed()
+            self._apply_inline_format(format_name, format_name not in self._pending_formats)
 
     def _setup_key_controller(self):
         if self._note.kind == 'plan':
@@ -1292,38 +2145,103 @@ xlib.XCloseDisplay(dpy)
         self._text_view.add_controller(key_controller)
 
     def _on_key_pressed(self, controller, keyval, keycode, state):
-        if keyval == Gdk.KEY_Return or keyval == Gdk.KEY_KP_Enter:
-            # Auto-continue bullet list
+        if keyval == Gdk.KEY_Escape and hasattr(self, '_find_revealer'):
+            if self._find_revealer.get_reveal_child():
+                self._close_find_bar()
+                return Gdk.EVENT_STOP
+
+        # Markdown line-start auto triggers on Space
+        if keyval == Gdk.KEY_space and not self._composing:
             insert = self._buffer.get_iter_at_mark(self._buffer.get_insert())
-            line_start = insert.copy()
-            line_start.set_line_offset(0)
+            line_num = insert.get_line()
+            line_start, _line_end = self._line_bounds(line_num)
+            prefix = self._buffer.get_text(line_start, insert, True)
+            trigger_map = {
+                '-': 'bullet',
+                '*': 'bullet',
+                '>': 'quote',
+                '#': 'h1',
+                '##': 'h2',
+            }
+            chosen = trigger_map.get(prefix)
+            if chosen is None and re.fullmatch(r'\d+\.', prefix):
+                chosen = 'ordered'
+            if chosen is not None:
+                self._buffer.begin_user_action()
+                try:
+                    self._buffer.delete(line_start, insert)
+                    if chosen == 'bullet':
+                        _, p = self._buffer.get_iter_at_line(line_num)
+                        self._buffer.insert(p, '\u2022 ')
+                    elif chosen == 'ordered':
+                        _, p = self._buffer.get_iter_at_line(line_num)
+                        self._buffer.insert(p, f'{prefix} ')
+                    ls, le = self._line_bounds(line_num)
+                    tag = self._buffer.get_tag_table().lookup(chosen)
+                    if tag:
+                        self._buffer.apply_tag(tag, ls, le)
+                finally:
+                    self._buffer.end_user_action()
+                self._update_toolbar_state()
+                self._on_content_changed()
+                return Gdk.EVENT_STOP
+
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            insert = self._buffer.get_iter_at_mark(self._buffer.get_insert())
+            line_num = insert.get_line()
+            line_start, line_end = self._line_bounds(line_num)
+
             bullet_tag = self._buffer.get_tag_table().lookup('bullet')
             if bullet_tag and line_start.has_tag(bullet_tag):
-                # Check if current line is empty bullet
-                line_end = insert.copy()
-                if not line_end.ends_line():
-                    line_end.forward_to_line_end()
                 text = self._buffer.get_text(line_start, line_end, True)
-                if text.strip() == '\u2022':
-                    # Empty bullet — remove it and stop list
-                    self._buffer.delete(line_start, line_end)
-                    self._buffer.remove_tag(bullet_tag, line_start, line_end)
-                    return Gdk.EVENT_STOP
+                self._buffer.begin_user_action()
+                try:
+                    if text.strip() == '\u2022':
+                        self._buffer.delete(line_start, line_end)
+                        self._buffer.remove_tag(bullet_tag, line_start, line_end)
+                        return Gdk.EVENT_STOP
+                    self._buffer.insert_at_cursor('\n\u2022 ')
+                    new_insert = self._buffer.get_iter_at_mark(self._buffer.get_insert())
+                    nls = new_insert.copy()
+                    nls.set_line_offset(0)
+                    self._buffer.apply_tag(bullet_tag, nls, new_insert)
+                finally:
+                    self._buffer.end_user_action()
+                return Gdk.EVENT_STOP
 
-                # Insert new bullet on next line
-                self._buffer.insert_at_cursor('\n\u2022 ')
-                # Apply bullet tag to new line
-                new_insert = self._buffer.get_iter_at_mark(
-                    self._buffer.get_insert()
-                )
-                new_line_start = new_insert.copy()
-                new_line_start.set_line_offset(0)
-                self._buffer.apply_tag(bullet_tag, new_line_start, new_insert)
+            ordered_tag = self._buffer.get_tag_table().lookup('ordered')
+            if ordered_tag and line_start.has_tag(ordered_tag):
+                text = self._buffer.get_text(line_start, line_end, True)
+                m = _ORDERED_LINE_RE.match(text)
+                self._buffer.begin_user_action()
+                try:
+                    if m and text[m.end():].strip() == '':
+                        self._buffer.delete(line_start, line_end)
+                        self._buffer.remove_tag(ordered_tag, line_start, line_end)
+                        return Gdk.EVENT_STOP
+                    next_num = int(m.group(1)) + 1 if m else 1
+                    self._buffer.insert_at_cursor(f'\n{next_num}. ')
+                    new_insert = self._buffer.get_iter_at_mark(self._buffer.get_insert())
+                    nls = new_insert.copy()
+                    nls.set_line_offset(0)
+                    self._buffer.apply_tag(ordered_tag, nls, new_insert)
+                finally:
+                    self._buffer.end_user_action()
                 return Gdk.EVENT_STOP
 
         return Gdk.EVENT_PROPAGATE
 
     def do_close_request(self):
+        if self._focus_tick_id is not None:
+            GLib.source_remove(self._focus_tick_id)
+            self._focus_tick_id = None
+        self._hide_selection_popover()
+        if self._selection_popover is not None:
+            self._selection_popover.unparent()
+            self._selection_popover = None
+        if getattr(self, '_dark_handler_id', None) and self._style_manager:
+            self._style_manager.disconnect(self._dark_handler_id)
+            self._dark_handler_id = None
         handler_id = getattr(self, '_note_changed_handler_id', None)
         if handler_id:
             self._app.disconnect(handler_id)

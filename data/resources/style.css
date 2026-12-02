@@ -823,3 +823,211 @@ window.pinplan-compact-window > contents {
 .markdown-preview {
     padding: 4px 0;
 }
+
+/* ===== v0.6.0 Rich-Text Toolbar, Floating Selection Bar, Find & Status ===== */
+.rich-text-toolbar {
+    padding: 4px 10px;
+}
+
+.rich-text-toolbar button,
+.rich-text-toolbar menubutton > button {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 3px 6px;
+    border-radius: 8px;
+}
+
+.toolbar-heading-label {
+    font-size: 11px;
+    font-weight: 800;
+}
+
+.toolbar-fg-glyph {
+    font-size: 13px;
+    font-weight: 800;
+}
+
+.toolbar-color-dot {
+    min-width: 7px;
+    min-height: 7px;
+    border-radius: 999px;
+}
+
+.swatch-btn {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 3px;
+    border-radius: 999px;
+}
+
+.swatch-dot {
+    min-width: 16px;
+    min-height: 16px;
+    border-radius: 999px;
+    border: 1px solid alpha(#000000, 0.20);
+}
+
+.swatch-yellow { background-color: #fde047; }
+.swatch-green { background-color: #86efac; }
+.swatch-pink { background-color: #f9a8d4; }
+.swatch-blue { background-color: #93c5fd; }
+.swatch-red { background-color: #ef4444; }
+.swatch-blue-fg { background-color: #3b82f6; }
+.swatch-green-fg { background-color: #22c55e; }
+.swatch-muted { background-color: #64748b; }
+
+.selection-format-popover > contents {
+    padding: 4px 6px;
+    border-radius: 12px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+}
+
+.selection-format-bar {
+    padding: 1px;
+}
+
+.selection-format-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 3px 5px;
+    border-radius: 8px;
+}
+
+.selection-format-btn:checked {
+    background-color: alpha(@accent_bg_color, 0.24);
+    color: @accent_color;
+}
+
+.note-find-bar {
+    padding: 6px 10px;
+    border-bottom: 1px solid alpha(#000000, 0.08);
+    background-color: alpha(#000000, 0.04);
+}
+
+.dark .note-find-bar {
+    border-bottom-color: alpha(#ffffff, 0.10);
+    background-color: alpha(#000000, 0.20);
+}
+
+.note-find-count {
+    font-size: 11px;
+    font-weight: 600;
+    opacity: 0.72;
+    min-width: 44px;
+}
+
+.note-status-bar {
+    padding: 4px 14px 6px;
+    border-top: 1px solid alpha(#000000, 0.06);
+}
+
+.dark .note-status-bar {
+    border-top-color: alpha(#ffffff, 0.08);
+}
+
+.note-stats-label {
+    font-size: 11px;
+    opacity: 0.62;
+    font-weight: 500;
+}
+
+/* ===== v0.6.0 Plan Priority, Sort & Pomodoro Focus ===== */
+.plan-priority-high {
+    border-left: 3px solid #ef4444;
+}
+
+.plan-priority-medium {
+    border-left: 3px solid #f59e0b;
+}
+
+.plan-priority-btn {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 4px;
+    border-radius: 8px;
+    opacity: 0.70;
+}
+
+.plan-priority-btn:hover,
+.plan-priority-btn-high,
+.plan-priority-btn-medium {
+    opacity: 1;
+}
+
+.plan-priority-dot {
+    min-width: 9px;
+    min-height: 9px;
+    border-radius: 999px;
+}
+
+.plan-priority-dot-normal {
+    background-color: alpha(#64748b, 0.35);
+}
+
+.plan-priority-dot-medium {
+    background-color: #f59e0b;
+}
+
+.plan-priority-dot-high {
+    background-color: #ef4444;
+}
+
+.plan-focus-btn {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 4px;
+    border-radius: 8px;
+    opacity: 0.56;
+}
+
+.plan-focus-btn:hover {
+    opacity: 1;
+    background-color: alpha(@accent_bg_color, 0.14);
+}
+
+.plan-focus-btn-active {
+    opacity: 1;
+    color: #ef4444;
+    -gtk-icon-filter: none;
+    background-color: alpha(#ef4444, 0.16);
+}
+
+.plan-focus-pill {
+    border-radius: 999px;
+    padding: 2px 9px;
+    min-height: 22px;
+    font-size: 11px;
+    font-weight: 700;
+    background-color: alpha(#ef4444, 0.16);
+    color: #dc2626;
+}
+
+.dark .plan-focus-pill {
+    color: #f87171;
+}
+
+.plan-sort-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 4px;
+    border-radius: 9px;
+    opacity: 0.72;
+}
+
+.plan-sort-btn:hover {
+    opacity: 1;
+}
+
+.card-priority-dot {
+    min-width: 6px;
+    min-height: 6px;
+    border-radius: 999px;
+}
+
+.card-priority-high {
+    background-color: #ef4444;
+}
+
+.card-priority-medium {
+    background-color: #f59e0b;
+}

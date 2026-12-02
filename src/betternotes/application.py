@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import os
+import time
 from datetime import date
 import gi
 gi.require_version('Gtk', '4.0')
@@ -31,7 +32,7 @@ class BetterNotesApp(Adw.Application):
         'note-deleted': (GObject.SignalFlags.RUN_LAST, None, (str,)),
     }
 
-    def __init__(self, version='0.5.0', **kwargs):
+    def __init__(self, version='0.6.0', **kwargs):
         super().__init__(
             application_id=APP_ID,
             flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
@@ -43,6 +44,9 @@ class BetterNotesApp(Adw.Application):
         self._island_held_ids = set()
         self.island_bridge = None
         self._reminded_this_session = set()
+        self._focus_sessions = {}
+        self._session_restored = False
+        self._quitting = False
 
     def do_startup(self):
         Adw.Application.do_startup(self)
@@ -56,6 +60,8 @@ class BetterNotesApp(Adw.Application):
             on_reply=self._on_island_reply,
             on_dismissed=self._on_island_dismissed,
             on_service_lost=self._on_island_service_lost,
+            on_finish_focus=self._on_island_finish_focus,
+            on_cancel_focus=self._on_island_cancel_focus,
         )
         self._load_css()
         self._setup_live_fonts()
@@ -115,6 +121,8 @@ class BetterNotesApp(Adw.Application):
         if self._font_settings:
             self._font_settings.connect('changed::font-family', self._font_setting_changed)
             self._font_settings.connect('changed::font-size', self._font_setting_changed)
+            if self._font_settings.props.settings_schema.has_key('note-opacity'):
+                self._font_settings.connect('changed::note-opacity', self._note_opacity_changed)
         self._apply_font_settings()
 
     def _font_setting_changed(self, settings, key):
@@ -125,6 +133,17 @@ class BetterNotesApp(Adw.Application):
         family = settings.get_string('font-family') if settings else ''
         size = settings.get_int('font-size') if settings else 14
         self._font_provider.load_from_data(make_font_css(family, size).encode('utf-8'))
+
+    def get_note_opacity(self) -> float:
+        settings = getattr(self, '_font_settings', None) or self._get_settings()
+        if settings is None or not settings.props.settings_schema.has_key('note-opacity'):
+            return 1.0
+        return max(60, min(100, settings.get_int('note-opacity'))) / 100.0
+
+    def _note_opacity_changed(self, settings, key):
+        opacity = self.get_note_opacity()
+        for win in self._note_windows.values():
+            win.set_opacity(opacity)
 
     def _setup_actions(self):
         actions = [
@@ -154,6 +173,25 @@ class BetterNotesApp(Adw.Application):
 
     def do_activate(self):
         self.show_main_window()
+        if not self._session_restored:
+            self.restore_saved_session()
+
+    def restore_saved_session(self):
+        if self._session_restored:
+            return
+        self._session_restored = True
+        settings = getattr(self, '_font_settings', None) or self._get_settings()
+        if (settings is not None and settings.props.settings_schema.has_key('restore-open-notes')
+                and not settings.get_boolean('restore-open-notes')):
+            return
+        for saved in self.store.get_saved_window_states():
+            win = self.open_note(saved['note_id'])
+            if win is None:
+                continue
+            win.set_default_size(saved['width'], saved['height'])
+            if saved['state'] in ('ball', 'pill', 'island'):
+                win._collapse_to_compact(force_shape=saved['state'])
+
 
     def show_main_window(self):
         """Focus the existing main window or reopen it after being closed.
@@ -179,16 +217,55 @@ class BetterNotesApp(Adw.Application):
             elif hasattr(win, '_restore_from_compact'):
                 win._restore_from_compact()
             win.present()
-            return
+            return win
 
         note = self.store.get_note(note_id)
-        if note is None:
+        if note is None or note.is_trashed:
             return
 
         win = NoteWindow(application=self, note=note)
         self._note_windows[note_id] = win
         win.connect('close-request', self._on_note_window_closed, note_id)
+        for prop in ('visible', 'default-width', 'default-height'):
+            win.connect(f'notify::{prop}', self._on_window_state_changed, note_id)
+        win.set_opacity(self.get_note_opacity())
         win.present()
+        return win
+
+    def record_window_state(self, note_id: str, width: int, height: int, state: str = 'expanded'):
+        self.store.save_window_state(note_id, width, height, state)
+
+    def clear_window_state(self, note_id: str):
+        if not self._quitting:
+            self.store.remove_window_state(note_id)
+
+    def _on_window_state_changed(self, win, param, note_id):
+        if not self._quitting and self._note_windows.get(note_id) is win:
+            self._record_open_window(win, note_id)
+
+    def _record_open_window(self, win, note_id):
+        width, height = win.get_default_size()
+        if win._island_docked:
+            state = 'island'
+        elif win._compact_window is not None:
+            state = win._compact_window._shape
+        elif win.get_visible():
+            state = 'expanded'
+        else:
+            return
+        self.record_window_state(note_id, width, height, state)
+
+    def convert_note_kind(self, note_id: str):
+        win = self._note_windows.get(note_id)
+        if hasattr(win, '_auto_save'):
+            win._auto_save.save_now()
+        self.close_note_window(note_id)
+        note = self.store.convert_note_kind(note_id)
+        if note is not None:
+            self.stop_task_focus(note_id)
+            self.emit('note-changed', note_id)
+            self.open_note(note_id)
+        return note
 
     def toggle_note_pin(self, note_id) -> bool:
         pinned = self.store.toggle_pin(note_id)
@@ -211,14 +288,98 @@ class BetterNotesApp(Adw.Application):
             self.release()
 
     def _on_island_expand(self, note_id):
-        win = self._note_windows.get(note_id)
-        if hasattr(win, '_restore_from_island'):
-            win._restore_from_island(already_dismissed=False)
-        else:
-            if self.island_bridge.is_docked(note_id):
-                self.island_bridge.undock_note(note_id)
-            self.open_note(note_id)
+        if note_id not in self._note_windows and self.island_bridge.is_docked(note_id):
+            self.island_bridge.undock_note(note_id)
+        self.open_note(note_id)
         self.unmark_island_docked(note_id)
+
+    def start_task_focus(self, note_id: str, item_id: str, minutes: int) -> dict | None:
+        if self._quitting or not isinstance(minutes, int):
+            return None
+        duration_ms = minutes * 60 * 1000
+        if not 0 < duration_ms <= 0xFFFFFFFF:
+            return None
+        win = self._note_windows.get(note_id)
+        note = self._load_island_note(note_id, win)
+        if note is None or note.kind != 'plan':
+            return None
+        item = next((item for item in parse_items(note.content)
+                     if item['id'] == item_id and not item['done']), None)
+        if item is None:
+            return None
+
+        self.stop_task_focus(note_id)
+        end_ms = int(time.time() * 1000) + duration_ms
+        self.hold()
+        session = {
+            'item_id': item_id, 'item_text': item['text'], 'end_ms': end_ms,
+            'duration_ms': duration_ms,
+            'timer_id': GLib.timeout_add(duration_ms, self._expire_task_focus, note_id),
+        }
+        self._focus_sessions[note_id] = session
+        if self.island_bridge is not None:
+            self.island_bridge.start_focus(note, item['text'], duration_ms, end_ms)
+        self._task_focus_changed(note_id)
+        return session.copy()
+
+    def get_task_focus(self, note_id: str) -> dict | None:
+        session = self._focus_sessions.get(note_id)
+        return session.copy() if session is not None else None
+
+    def stop_task_focus(self, note_id: str, complete_item: bool = False):
+        session = self._focus_sessions.pop(note_id, None)
+        if session is None:
+            return
+        try:
+            if session['timer_id'] is not None:
+                GLib.source_remove(session['timer_id'])
+            if self.island_bridge is not None:
+                self.island_bridge.stop_focus(note_id)
+            if complete_item:
+                self._complete_focused_item(note_id, session['item_id'])
+            self._task_focus_changed(note_id)
+        finally:
+            self.release()
+
+    def _complete_focused_item(self, note_id, item_id):
+        win = self._note_windows.get(note_id)
+        if hasattr(win, '_plan_find'):
+            item = win._plan_find(item_id)
+            if item is not None and not item['done']:
+                item['done'] = True
+                win._plan_refresh()
+                win._save_note()
+            return
+        note = self._load_island_note(note_id, win)
+        if note is None or note.kind != 'plan':
+            return
+        items = parse_items(note.content)
+        item = next((item for item in items if item['id'] == item_id), None)
+        if item is not None and not item['done']:
+            item['done'] = True
+            self._save_island_content(note, serialize_items(items), win, items)
+
+    def _task_focus_changed(self, note_id):
+        win = self._note_windows.get(note_id)
+        if hasattr(win, '_update_focus_ui'):
+            win._update_focus_ui()
+        self.emit('note-changed', note_id)
+
+    def _expire_task_focus(self, note_id):
+        session = self._focus_sessions.get(note_id)
+        if session is not None:
+            session['timer_id'] = None
+            self.stop_task_focus(note_id, complete_item=True)
+            notification = Gio.Notification.new(_('Focus session complete'))
+            notification.set_body(session['item_text'])
+            self.send_notification('pinplan-focus-' + note_id, notification)
+        return GLib.SOURCE_REMOVE
+
+    def _on_island_finish_focus(self, note_id):
+        self.stop_task_focus(note_id, complete_item=True)
+
+    def _on_island_cancel_focus(self, note_id):
+        self.stop_task_focus(note_id, complete_item=False)
 
     def _on_island_dismissed(self, note_id):
         win = self._note_windows.get(note_id)
@@ -273,7 +434,8 @@ class BetterNotesApp(Adw.Application):
             win._note.content = updated_note.content
             win._load_note()
         self.emit('note-content-changed', note.id)
-        self.island_bridge.update_note(updated_note, items)
+        if self.island_bridge is not None:
+            self.island_bridge.update_note(updated_note, items)
 
     def _on_island_service_lost(self, note_ids):
         for note_id in note_ids:
@@ -293,11 +455,14 @@ class BetterNotesApp(Adw.Application):
             self.unmark_island_docked(note_id)
 
     def do_shutdown(self):
+        self._quitting = True
+        self._stop_all_task_focus()
         self._close_island_bridge()
         Adw.Application.do_shutdown(self)
 
     def _on_note_window_closed(self, win, note_id):
         self._note_windows.pop(note_id, None)
+        self.clear_window_state(note_id)
         return False
 
     def close_note_window(self, note_id):
@@ -426,6 +591,8 @@ class BetterNotesApp(Adw.Application):
                 )
                 self.send_notification('pinplan-' + note.id + '-' + item['id'],
                                        notification)
+                if self.island_bridge is not None:
+                    self.island_bridge.send_due_alert(note, item['text'], due)
         return GLib.SOURCE_CONTINUE if repeat else GLib.SOURCE_REMOVE
 
     def _on_about(self, action, param):
@@ -440,7 +607,15 @@ class BetterNotesApp(Adw.Application):
         )
         about.present(self.get_active_window())
 
+    def _stop_all_task_focus(self):
+        for note_id in list(self._focus_sessions):
+            self.stop_task_focus(note_id)
+
     def _on_quit(self, action, param):
+        self._quitting = True
+        self._stop_all_task_focus()
+        for note_id, win in self._note_windows.items():
+            self._record_open_window(win, note_id)
         self._close_island_bridge()
         for win in list(self._note_windows.values()):
             win.close()

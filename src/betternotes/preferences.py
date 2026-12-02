@@ -179,6 +179,28 @@ class PreferencesWindow(Adw.PreferencesDialog):
             self._settings.bind('show-format-toolbar', format_row, 'active',
                                 Gio.SettingsBindFlags.DEFAULT)
         ui_group.add(format_row)
+
+        restore_row = Adw.SwitchRow(
+            title=_('Restore open notes on startup'),
+            subtitle=_('Automatically reopen notes and collapse states from last session'),
+        )
+        if self._settings and self._settings.props.settings_schema.has_key('restore-open-notes'):
+            self._settings.bind('restore-open-notes', restore_row, 'active',
+                                Gio.SettingsBindFlags.DEFAULT)
+        ui_group.add(restore_row)
+
+        opacity_row = Adw.SpinRow(
+            title=_('Default note opacity'),
+            subtitle=_('Percentage — applies to all sticky note and plan windows'),
+        )
+        opacity_row.set_adjustment(Gtk.Adjustment(
+            lower=60, upper=100, step_increment=5, page_increment=10, value=100,
+        ))
+        if self._settings and self._settings.props.settings_schema.has_key('note-opacity'):
+            opacity_row.set_value(self._settings.get_int('note-opacity'))
+            self._settings.bind('note-opacity', opacity_row, 'value',
+                                Gio.SettingsBindFlags.DEFAULT)
+        ui_group.add(opacity_row)
         page.add(ui_group)
 
         # Trash group

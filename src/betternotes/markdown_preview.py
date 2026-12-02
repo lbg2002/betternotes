@@ -25,6 +25,8 @@ _QUOTE = re.compile(r'^\s{0,3}>\s?(.*)$')
 _RULE = re.compile(r'^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$')
 _TABLE_DIVIDER = re.compile(r'^\s*\|?\s*:?-{3,}:?(?:\s*\|\s*:?-{3,}:?)+\s*\|?\s*$')
 _TASK = re.compile(r'^\[([ xX])\]\s+(.*)$')
+_TASK_MARKER = re.compile(r'^\[([ xX])\](?=\s|$)')
+_FENCE = re.compile(r'^\s{0,3}(?:\x60{3,}|~{3,})')
 
 
 def _inline(text, style=()):
@@ -53,6 +55,10 @@ def _inline(text, style=()):
 
 def parse_markdown(source):
     """Return a flat stream of (visible text, tag tuple), easy to unit test."""
+    return _parse_markdown(source)
+
+
+def _parse_markdown(source, task_lines=None):
     if not source:
         return []
     output = []
@@ -62,7 +68,7 @@ def parse_markdown(source):
         line = original
         style = ()
         prefix = ''
-        if re.match(r'^\s{0,3}(?:\x60{3,}|~{3,})', line):
+        if _FENCE.match(line):
             fenced = not fenced
             # Skip the language hint / closing fence, not the block contents.
             if i != len(lines) - 1:
@@ -91,6 +97,8 @@ def parse_markdown(source):
                 line = (bullet or ordered).group(1 if bullet else 2)
                 task = _TASK.match(line)
                 if task:
+                    if task_lines is not None:
+                        task_lines[len(output)] = (i, task.group(1).lower() == 'x')
                     prefix = '☑ ' if task.group(1).lower() == 'x' else '☐ '
                     line = task.group(2)
                 else:
@@ -108,9 +116,18 @@ def parse_markdown(source):
     return output
 
 
-def render_markdown(buffer, source):
+def render_markdown(buffer, source, dark=False):
     """Build a read-only GTK buffer using Pango tags; never touch editor buffer."""
+    _render_segments(buffer, parse_markdown(source), dark)
+
+
+def _render_segments(buffer, segments, dark):
     from gi.repository import Pango
+
+    code_colors = {
+        'background': '#334155' if dark else '#dddddd',
+        'foreground': '#f1f5f9' if dark else '#272727',
+    }
     tags = {
         'md-h1': {'weight': 700, 'scale': 1.7},
         'md-h2': {'weight': 700, 'scale': 1.4},
@@ -121,19 +138,26 @@ def render_markdown(buffer, source):
         'md-bold': {'weight': 700},
         'md-italic': {'style': Pango.Style.ITALIC},
         'md-strike': {'strikethrough': True},
-        'md-code': {'family': 'monospace', 'background': '#dddddd', 'foreground': '#272727'},
-        'md-block-code': {'family': 'monospace'},
-        'md-link': {'underline': Pango.Underline.SINGLE},
-        'md-muted': {'foreground': '#666666'},
-        'md-quote': {'style': Pango.Style.ITALIC},
+        'md-code': {'family': 'monospace', **code_colors},
+        'md-block-code': {'family': 'monospace', **code_colors},
+        'md-link': {'underline': Pango.Underline.SINGLE,
+                    'foreground': '#60a5fa' if dark else '#2563eb'},
+        'md-muted': {'foreground': '#94a3b8' if dark else '#666666'},
+        'md-quote': {'style': Pango.Style.ITALIC,
+                     'foreground': '#cbd5e1' if dark else '#475569'},
         'md-list': {},
         'md-table': {'family': 'monospace'},
     }
     buffer.set_text('')
+    table = buffer.get_tag_table()
     for name, props in tags.items():
-        if buffer.get_tag_table().lookup(name) is None:
+        tag = table.lookup(name)
+        if tag is None:
             buffer.create_tag(name, **props)
-    for value, names in parse_markdown(source):
+        else:
+            for prop in props.keys() & {'background', 'foreground'}:
+                tag.set_property(prop, props[prop])
+    for value, names in segments:
         if not value:
             continue
         start = buffer.get_end_iter().get_offset()
@@ -142,3 +166,44 @@ def render_markdown(buffer, source):
         end = buffer.get_end_iter()
         for name in names:
             buffer.apply_tag_by_name(name, begin, end)
+
+
+def render_markdown_interactive(buffer, source, dark=False) -> dict:
+    task_lines = {}
+    segments = _parse_markdown(source, task_lines)
+    _render_segments(buffer, segments, dark)
+
+    links, checkboxes = [], []
+    offset = 0
+    for index, (value, tags) in enumerate(segments):
+        end = offset + len(value)
+        if 'md-link' in tags:
+            # The parser emits the visible URL immediately after every link label.
+            url = segments[index + 1][0][2:-1]
+            links.append((offset, end, url))
+        if index in task_lines:
+            line_index, checked = task_lines[index]
+            checkboxes.append((offset, offset + 1, line_index, checked))
+        offset = end
+    return {'links': links, 'checkboxes': checkboxes}
+
+
+def toggle_markdown_checkbox(source: str, line_index: int) -> str:
+    lines = source.split('\n')
+    if not 0 <= line_index < len(lines):
+        return source
+    line = lines[line_index]
+    list_item = _BULLET.match(line) or _ORDERED.match(line)
+    if list_item is None:
+        return source
+    body_group = list_item.lastindex
+    task = _TASK_MARKER.match(list_item[body_group])
+    if task is None:
+        return source
+
+    if sum(bool(_FENCE.match(previous)) for previous in lines[:line_index]) % 2:
+        return source
+    offset = list_item.start(body_group) + task.start(1)
+    mark = 'x' if task[1] == ' ' else ' '
+    lines[line_index] = line[:offset] + mark + line[offset + 1:]
+    return '\n'.join(lines)

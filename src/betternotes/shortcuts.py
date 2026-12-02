@@ -14,7 +14,7 @@ class ShortcutsWindow(Gtk.ShortcutsWindow):
         section = Gtk.ShortcutsSection(visible=True, section_name='shortcuts')
 
         # General group
-        general = Gtk.ShortcutsGroup(title='General', visible=True)
+        general = Gtk.ShortcutsGroup(title=_('General'), visible=True)
         general.append(Gtk.ShortcutsShortcut(
             title=_('New note'),
             accelerator='<Control>n',
@@ -26,54 +26,88 @@ class ShortcutsWindow(Gtk.ShortcutsWindow):
             visible=True,
         ))
         general.append(Gtk.ShortcutsShortcut(
-            title='Quit',
-            accelerator='<Control>q',
-            visible=True,
-        ))
-        general.append(Gtk.ShortcutsShortcut(
-            title='Preferences',
+            title=_('Preferences'),
             accelerator='<Control>comma',
             visible=True,
         ))
         general.append(Gtk.ShortcutsShortcut(
-            title='Keyboard Shortcuts',
+            title=_('Keyboard Shortcuts'),
             accelerator='<Control>question',
             visible=True,
         ))
         general.append(Gtk.ShortcutsShortcut(
-            title='Select All (in selection mode)',
+            title=_('Select All (in selection mode)'),
             accelerator='<Control>a',
             visible=True,
         ))
         general.append(Gtk.ShortcutsShortcut(
-            title='Exit Selection Mode',
+            title=_('Exit Selection Mode'),
             accelerator='Escape',
+            visible=True,
+        ))
+        general.append(Gtk.ShortcutsShortcut(
+            title=_('Quit'),
+            accelerator='<Control>q',
             visible=True,
         ))
         section.append(general)
 
         # Formatting group
-        formatting = Gtk.ShortcutsGroup(title='Text Formatting', visible=True)
+        formatting = Gtk.ShortcutsGroup(title=_('Text Formatting'), visible=True)
         formatting.append(Gtk.ShortcutsShortcut(
-            title='Bold',
+            title=_('Bold'),
             accelerator='<Control>b',
             visible=True,
         ))
         formatting.append(Gtk.ShortcutsShortcut(
-            title='Italic',
+            title=_('Italic'),
             accelerator='<Control>i',
             visible=True,
         ))
         formatting.append(Gtk.ShortcutsShortcut(
-            title='Underline',
+            title=_('Underline'),
             accelerator='<Control>u',
             visible=True,
         ))
         formatting.append(Gtk.ShortcutsShortcut(
-            title='Strikethrough',
+            title=_('Strikethrough'),
             accelerator='<Control>d',
             visible=True,
         ))
+        formatting.append(Gtk.ShortcutsShortcut(
+            title=_('Inline code shortcut'),
+            accelerator='<Control><Shift>c',
+            visible=True,
+        ))
+        formatting.append(Gtk.ShortcutsShortcut(
+            title=_('Yellow highlight shortcut'),
+            accelerator='<Control><Shift>h',
+            visible=True,
+        ))
+        formatting.append(Gtk.ShortcutsShortcut(
+            title=_('Clear formatting'),
+            accelerator='<Control>backslash',
+            visible=True,
+        ))
         section.append(formatting)
+
+        # Checklist & Window group
+        notes_group = Gtk.ShortcutsGroup(title=_('Checklist & Window'), visible=True)
+        notes_group.append(Gtk.ShortcutsShortcut(
+            title=_('Find in note'),
+            accelerator='<Control>f',
+            visible=True,
+        ))
+        notes_group.append(Gtk.ShortcutsShortcut(
+            title=_('Toggle Markdown preview'),
+            accelerator='<Control><Shift>m',
+            visible=True,
+        ))
+        notes_group.append(Gtk.ShortcutsShortcut(
+            title=_('Reorder checklist item'),
+            accelerator='<Alt>Up <Alt>Down',
+            visible=True,
+        ))
+        section.append(notes_group)
 
         self.add_section(section)

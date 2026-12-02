@@ -9,6 +9,10 @@ from gi.repository import GLib
 
 from betternotes.note import Note, Tag
 from betternotes.constants import TRASH_RETENTION_DAYS
+from betternotes.plan import (
+    parse_items, plan_items_to_lines, serialize_items, text_to_plan_items,
+)
+from betternotes.rich_text_serializer import get_plain_text, plain_lines_to_serialized
 
 
 class NoteStore:
@@ -40,6 +44,14 @@ class NoteStore:
                 updated_at TEXT NOT NULL,
                 trashed_at TEXT,
                 kind TEXT NOT NULL DEFAULT 'note'
+            );
+
+            CREATE TABLE IF NOT EXISTS window_session (
+                note_id TEXT PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+                width INTEGER NOT NULL DEFAULT 420,
+                height INTEGER NOT NULL DEFAULT 520,
+                state TEXT NOT NULL DEFAULT 'expanded',
+                updated_at TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS tags (
@@ -138,6 +150,49 @@ class NoteStore:
         self._db.execute(
             f'UPDATE notes SET {set_clause} WHERE id = ?', values
         )
+        self._db.commit()
+
+    def convert_note_kind(self, note_id: str) -> Note | None:
+        note = self.get_note(note_id)
+        if note is None:
+            return None
+        if note.kind == 'note':
+            kind = 'plan'
+            content = serialize_items(text_to_plan_items(get_plain_text(note.content)))
+        elif note.kind == 'plan':
+            kind = 'note'
+            content = plain_lines_to_serialized(plan_items_to_lines(parse_items(note.content)))
+        else:
+            return None
+        self.update_note(note_id, kind=kind, content=content)
+        return self.get_note(note_id)
+
+    def save_window_state(self, note_id: str, width: int, height: int, state: str = 'expanded'):
+        if state not in ('expanded', 'ball', 'pill', 'island'):
+            raise ValueError('Unknown window state')
+        self._db.execute(
+            'INSERT INTO window_session (note_id, width, height, state, updated_at) '
+            'VALUES (?, ?, ?, ?, ?) ON CONFLICT(note_id) DO UPDATE SET '
+            'width=excluded.width, height=excluded.height, state=excluded.state, '
+            'updated_at=excluded.updated_at',
+            (note_id, max(200, width), max(200, height), state, datetime.now().isoformat()),
+        )
+        self._db.commit()
+
+    def remove_window_state(self, note_id: str):
+        self._db.execute('DELETE FROM window_session WHERE note_id = ?', (note_id,))
+        self._db.commit()
+
+    def get_saved_window_states(self) -> list[dict]:
+        rows = self._db.execute(
+            'SELECT ws.note_id, ws.width, ws.height, ws.state FROM window_session ws '
+            'JOIN notes n ON n.id = ws.note_id WHERE n.trashed_at IS NULL '
+            'ORDER BY ws.updated_at ASC, ws.rowid ASC'
+        )
+        return [dict(row) for row in rows]
+
+    def clear_window_states(self):
+        self._db.execute('DELETE FROM window_session')
         self._db.commit()
 
     def set_pinned(self, note_id: str, pinned: bool):

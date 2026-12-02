@@ -253,6 +253,14 @@ class NoteCard(Gtk.Overlay):
                 glyph.add_css_class('card-plan-glyph-done')
             row.append(glyph)
 
+            priority = item.get('priority', 'normal')
+            if not item['done'] and priority in ('high', 'medium'):
+                prio_dot = Gtk.Box()
+                prio_dot.add_css_class('card-priority-dot')
+                prio_dot.add_css_class(f'card-priority-{priority}')
+                prio_dot.set_valign(Gtk.Align.CENTER)
+                row.append(prio_dot)
+
             escaped = GLib.markup_escape_text(item['text'] or _('New task'))
             lbl = Gtk.Label(
                 xalign=0,

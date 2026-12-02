@@ -52,5 +52,14 @@
       </choices>
       <summary>Compact note display mode</summary>
     </key>
+    <key name="restore-open-notes" type="b">
+      <default>true</default>
+      <summary>Restore open notes on launch</summary>
+    </key>
+    <key name="note-opacity" type="i">
+      <range min="60" max="100"/>
+      <default>100</default>
+      <summary>Note window opacity in percent</summary>
+    </key>
   </schema>
 </schemalist>

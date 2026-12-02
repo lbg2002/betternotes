@@ -261,7 +261,49 @@ assert main_dash._kind_filter == 'plan'
 main_dash._kind_buttons['all'][0].set_active(True)
 main_dash.close()
 
+# v0.6.0: Pending input formatting, highlight, block style, find bar, priority & conversion.
+note_window.present()
+assert wait_for(lambda: note_window.get_surface() is not None)
+note_window._buffer.set_text('')
+note_window._action_format(None, None, 'bold')
+assert 'bold' in note_window._pending_formats
+note_window._buffer.insert_at_cursor('加粗局部文字')
+bold_tag = note_window._buffer.get_tag_table().lookup('bold')
+check_iter = note_window._buffer.get_start_iter()
+assert bold_tag is not None and check_iter.has_tag(bold_tag)
+note_window._on_format_toggled(None, 'hl-yellow', True)
+assert 'hl-yellow' in note_window._pending_formats
+note_window._buffer.insert_at_cursor('高亮')
+note_window._toggle_block_style('h1')
+h1_tag = note_window._buffer.get_tag_table().lookup('h1')
+assert h1_tag is not None and note_window._buffer.get_start_iter().has_tag(h1_tag)
+note_window._save_note()
+assert 'hl-yellow' in app.store.get_note(note_window._note.id).content
+
+# Find bar search and clear
+note_window._open_find_bar()
+assert note_window._find_revealer.get_reveal_child()
+note_window._find_entry.set_text('加粗')
+assert wait_for(lambda: len(note_window._find_matches) == 1)
+note_window._close_find_bar()
+assert not note_window._find_revealer.get_reveal_child()
+
+# Plan priority cycling & smart sort
+p_item = window._plan_items[0]
+window._plan_cycle_priority(None, p_item['id'])
+assert window._plan_find(p_item['id'])['priority'] == 'medium'
+window._plan_sort()
+assert len(window._plan_items) >= 1
+
+# Note -> Plan conversion
+conv_id = note_window._note.id
 note_window.close()
+app.open_note(conv_id)
+converted = app.convert_note_kind(conv_id)
+assert converted is not None and converted.kind == 'plan'
+assert wait_for(lambda: conv_id in app._note_windows)
+app.close_note_window(conv_id)
+
 window.close()
 app.store.close()
 print('GTK plan and regular note UI smoke test passed')
