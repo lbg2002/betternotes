@@ -22,6 +22,7 @@ export default class PinPlanDesktop extends Extension {
         this._windows = new Map();
         this._monitors = [];
         this._monitorEpoch = 0;
+        this._monitorsReady = false;
         this._saveId = 0;
         this._dirty = false;
         this._settings = new Gio.Settings({schema_id: APP});
@@ -124,6 +125,8 @@ export default class PinPlanDesktop extends Extension {
 
     _refreshMonitors() {
         const epoch = ++this._monitorEpoch;
+        this._monitorsReady = false;
+        for(const item of this._windows.values()) if(item.key) item.restoring=true;
         // Geometry fallback works even if DisplayConfig is temporarily unavailable.
         this._monitors = Array.from({length: global.display.get_n_monitors()},(_,index)=>{
             const g=global.display.get_monitor_geometry(index);
@@ -140,6 +143,7 @@ export default class PinPlanDesktop extends Extension {
                         if(monitor && specs.length) monitor.key='connector:'+specs.map(s=>s[0]).sort().join('+');
                     }
                 } catch(e) { console.debug('PinPlan monitor identities unavailable: '+e.message); }
+                this._monitorsReady=true;
                 for(const [win,item] of this._windows) if(item.key) this._queueRestore(win,item);
             });
     }
@@ -147,10 +151,18 @@ export default class PinPlanDesktop extends Extension {
     _queueRestore(win,item) {
         if (!item.key || item.restoreId || !this._active) return;
         item.restoring=true;
+        if(!this._monitorsReady) return;
         item.restoreId=GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE,()=>{
             item.restoreId=0;
             if(!this._active || this._windows.get(win)!==item) return GLib.SOURCE_REMOVE;
-            const saved=this._positions[item.key];
+            if(!this._monitorsReady) return GLib.SOURCE_REMOVE;
+            const [id,role]=item.key.split(':');
+            // On the first collapse, use the editor's saved monitor and relative
+            // position; subsequent launches restore each shape independently.
+            const own=this._positions[item.key];
+            const saved=valid(own) ? own : (role==='expanded' ?
+                (this._positions[id+':ball'] ?? this._positions[id+':pill']) :
+                this._positions[id+':expanded']);
             if(valid(saved) && this._monitors.length && !win.is_maximized() && !win.is_fullscreen()) {
                 const i=chooseMonitor(saved,this._monitors,global.display.get_primary_monitor());
                 if(i>=0) {
@@ -162,7 +174,9 @@ export default class PinPlanDesktop extends Extension {
             }
             if(item.settleId) GLib.source_remove(item.settleId);
             item.settleId=GLib.timeout_add(GLib.PRIORITY_DEFAULT,250,()=>{
-                item.settleId=0; item.restoring=false;
+                item.settleId=0;
+                if(!this._monitorsReady) return GLib.SOURCE_REMOVE;
+                item.restoring=false;
                 if(!valid(this._positions[item.key])) this._capture(win,item);
                 return GLib.SOURCE_REMOVE;
             });
@@ -171,7 +185,7 @@ export default class PinPlanDesktop extends Extension {
     }
 
     _capture(win,item) {
-        if(!this._active || !item.key || item.restoring || win.is_maximized() || win.is_fullscreen()) return;
+        if(!this._active || !this._monitorsReady || !item.key || item.restoring || win.is_maximized() || win.is_fullscreen()) return;
         const monitor=this._monitors.find(m=>m.index===win.get_monitor());
         if(!monitor) return;
         const rect=win.get_frame_rect(),area=win.get_work_area_for_monitor(monitor.index);
@@ -195,6 +209,8 @@ export default class PinPlanDesktop extends Extension {
     }
 
     _release(win,item) {
+        if(item.restoreId) { GLib.source_remove(item.restoreId); item.restoreId=0; }
+        if(item.settleId) { GLib.source_remove(item.settleId); item.settleId=0; }
         if(item.applied) {
             if(item.originalAbove) win.make_above(); else win.unmake_above();
             if(item.originalSticky) win.stick();
@@ -209,8 +225,9 @@ export default class PinPlanDesktop extends Extension {
         if(!item) return;
         this._windows.delete(win);
         for(const id of [item.restoreId,item.settleId]) if(id) GLib.source_remove(id);
+        item.restoreId=0; item.settleId=0;
         for(const id of item.signals) win.disconnect(id);
-        for(const id of item.actions) item.group.disconnect(id);
+        if(item.group) for(const id of item.actions) item.group.disconnect(id);
         if(restorePolicy) this._release(win,item);
     }
 

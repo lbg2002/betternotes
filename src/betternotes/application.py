@@ -34,7 +34,7 @@ class BetterNotesApp(Adw.Application):
         'desktop-bridge-changed': (GObject.SignalFlags.RUN_LAST, None, (bool,)),
     }
 
-    def __init__(self, version='0.7.0', **kwargs):
+    def __init__(self, version='0.7.1', **kwargs):
         super().__init__(
             application_id=APP_ID,
             flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
@@ -83,12 +83,6 @@ class BetterNotesApp(Adw.Application):
         if self.desktop_bridge_available != available:
             self.desktop_bridge_available = available
             self.emit('desktop-bridge-changed', available)
-
-    def do_shutdown(self):
-        if self._desktop_watch is not None:
-            Gio.bus_unwatch_name(self._desktop_watch)
-            self._desktop_watch = None
-        Adw.Application.do_shutdown(self)
 
     def _load_css(self):
         css_provider = Gtk.CssProvider()
@@ -474,6 +468,9 @@ class BetterNotesApp(Adw.Application):
             self.unmark_island_docked(note_id)
 
     def do_shutdown(self):
+        if self._desktop_watch is not None:
+            Gio.bus_unwatch_name(self._desktop_watch)
+            self._desktop_watch = None
         self._quitting = True
         self._stop_all_task_focus()
         self._close_island_bridge()

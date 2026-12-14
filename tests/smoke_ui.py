@@ -5,7 +5,7 @@ from betternotes.note_window import NoteWindow
 from betternotes.plan import parse_items
 from betternotes.rich_text_serializer import get_plain_text
 from betternotes.preferences import PreferencesWindow
-from gi.repository import Pango, GLib, Gdk
+from gi.repository import Pango, GLib, Gdk, Gio
 import time
 
 
@@ -37,9 +37,19 @@ assert wait_for(lambda: window.get_surface() is not None)
 # Test the actual exported GTK action contract; native Shell placement is a
 # separate GNOME/Wayland integration test, not an Xvfb assertion.
 assert window.get_action_state('pinplan-desktop').unpack() == (note.id, 'expanded', True, False)
+remote = Gio.DBusActionGroup.get(
+    app.get_dbus_connection(), app.get_dbus_connection().get_unique_name(),
+    app.get_dbus_object_path() + '/window/' + str(window.get_id()))
+remote.list_actions()
+assert wait_for(lambda: remote.has_action('pinplan-desktop')), 'GTK must export the real per-window action over D-Bus'
+assert remote.get_action_state('pinplan-desktop').unpack() == (note.id, 'expanded', True, False)
 assert not app.store.get_note(note.id).pinned
 window._window_above_switch.set_active(False)
 window._window_sticky_switch.set_active(True)
+assert window.get_action_state('pinplan-desktop').unpack() == (note.id, 'expanded', False, True)
+assert wait_for(lambda: remote.get_action_state('pinplan-desktop').unpack() == (note.id, 'expanded', False, True))
+remote.change_action_state('pinplan-desktop', GLib.Variant('(ssbb)', (note.id, 'expanded', True, False)))
+pump_for(0.15)
 assert window.get_action_state('pinplan-desktop').unpack() == (note.id, 'expanded', False, True)
 window.change_action_state('pinplan-desktop', GLib.Variant('(ssbb)', (note.id, 'expanded', True, False)))
 assert window.get_action_state('pinplan-desktop').unpack() == (note.id, 'expanded', False, True)

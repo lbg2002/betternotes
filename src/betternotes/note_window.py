@@ -2045,7 +2045,7 @@ class NoteWindow(Adw.ApplicationWindow):
     def _setup_actions(self):
         if self._note.kind == 'plan':
             return
-        action_group = Gio.SimpleActionGroup()
+        action_group = self
         format_actions = [
             ('bold', self._action_format, 'bold'),
             ('italic', self._action_format, 'italic'),
@@ -2076,7 +2076,6 @@ class NoteWindow(Adw.ApplicationWindow):
         )
         action_group.add_action(preview_action)
 
-        self.insert_action_group('win', action_group)
 
         self._app.set_accels_for_action('win.bold', ['<Control>b'])
         self._app.set_accels_for_action('win.italic', ['<Control>i'])

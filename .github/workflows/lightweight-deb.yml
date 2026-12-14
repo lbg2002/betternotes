@@ -53,21 +53,21 @@ jobs:
           rm -rf "$DATA_HOME"
       - name: Build thin DEB
         env:
-          EXPECTED_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.7.0-native-wayland') && 'v0.7.0') || '' }}
+          EXPECTED_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.7.1-native-wayland') && 'v0.7.1') || '' }}
         run: dist/debian/build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: pinplan-notes-deb
           path: '*.deb'
       - name: Publish stable release
-        if: github.event_name == 'push' && (github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.7.0-native-wayland')))
+        if: github.event_name == 'push' && (github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.7.1-native-wayland')))
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.7.0' }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.7.1' }}
           target_commitish: ${{ github.sha }}
-          name: PinPlan Notes ${{ github.ref_type == 'tag' && github.ref_name || 'v0.7.0' }}
-          prerelease: ${{ (github.ref_type == 'tag' && github.ref_name == 'v0.7.0') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.7.0-native-wayland')) }}
-          make_latest: ${{ !((github.ref_type == 'tag' && github.ref_name == 'v0.7.0') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.7.0-native-wayland'))) }}
+          name: PinPlan Notes ${{ github.ref_type == 'tag' && github.ref_name || 'v0.7.1' }}
+          prerelease: ${{ (github.ref_type == 'tag' && github.ref_name == 'v0.7.1') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.7.1-native-wayland')) }}
+          make_latest: ${{ !((github.ref_type == 'tag' && github.ref_name == 'v0.7.1') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.7.1-native-wayland'))) }}
           fail_on_unmatched_files: true
           files: '*.deb'
           body_path: RELEASE_NOTES.md
