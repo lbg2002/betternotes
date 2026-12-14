@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   build-deb:
+    if: "${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'release-promote-v0.7.1') }}"
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -71,3 +72,19 @@ jobs:
           fail_on_unmatched_files: true
           files: '*.deb'
           body_path: RELEASE_NOTES.md
+
+  promote-v071:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'release-promote-v0.7.1'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Promote existing CI-verified release without replacing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v0.7.1" --jq '.object.sha')" = "286914a09a71b6e15f6bb97cb79fd61ff4a04a06"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49236411083" --jq '.head_sha + ":" + .conclusion')" = "286914a09a71b6e15f6bb97cb79fd61ff4a04a06:success"
+          gh release view v0.7.1 --json assets --jq '.assets[].name' | grep -Fx 'pinplan-notes_0.7.1_all.deb'
+          gh release edit v0.7.1 --prerelease=false --latest --title 'PinPlan Notes v0.7.1' --notes-file docs/release-v0.7.1.md
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')" = 'v0.7.1'
