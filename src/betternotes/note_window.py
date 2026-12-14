@@ -146,6 +146,10 @@ class NoteWindow(Adw.Window):
         self._note = note
         self._updating_toolbar = False
         self._updating_pin = False
+        # Window stacking is independent from the gallery's persisted pin.
+        self._window_above = True
+        self._above_source = None
+        self._above_process = None
         self._compact_window = None
         self._compact_closing = False
         self._island_docked = False
@@ -192,8 +196,9 @@ class NoteWindow(Adw.Window):
     # Standalone Python script that opens its own X connection and sends
     # the proper EWMH ClientMessage to request always-on-top from the WM.
     _KEEP_ABOVE_SCRIPT = '''
-import ctypes, ctypes.util, struct, sys, os
+import ctypes, ctypes.util, sys, os
 xid = int(sys.argv[1])
+above = sys.argv[2] == '1'
 xlib = ctypes.cdll.LoadLibrary(ctypes.util.find_library("X11"))
 xlib.XOpenDisplay.restype = ctypes.c_void_p
 xlib.XOpenDisplay.argtypes = [ctypes.c_char_p]
@@ -232,7 +237,7 @@ ev.xclient.display = dpy
 ev.xclient.window = xid
 ev.xclient.message_type = wm_state
 ev.xclient.format = 32
-ev.xclient.data[0] = 1  # _NET_WM_STATE_ADD
+ev.xclient.data[0] = 1 if above else 0  # ADD or REMOVE
 ev.xclient.data[1] = wm_above
 ev.xclient.data[2] = 0
 ev.xclient.data[3] = 1  # source: application
@@ -248,31 +253,70 @@ xlib.XCloseDisplay(dpy)
 '''
 
     def _on_map_keep_above(self, widget):
-        GLib.timeout_add(250, self._apply_always_on_top)
+        supported = self._x11_window_id(self) is not None
+        self._window_above_switch.set_sensitive(supported)
+        self._window_above_switch.set_tooltip_text(
+            None if supported else _('Window pinning requires X11/XWayland'))
+        if supported:
+            self._schedule_window_above()
+
+    def _on_window_above_changed(self, switch, pspec):
+        self._window_above = switch.get_active()
+        if self.get_mapped():
+            self._schedule_window_above()
+
+    def _schedule_window_above(self):
+        # Coalesce rapid changes and wait for the WM to manage new windows.
+        if self._above_source is not None:
+            GLib.source_remove(self._above_source)
+        self._above_source = GLib.timeout_add(250, self._apply_always_on_top)
 
     def _apply_always_on_top(self):
-        return self._keep_window_above(self)
+        if not self.get_mapped():
+            self._above_source = None
+            return GLib.SOURCE_REMOVE
+        # Serialize X requests so a rapid toggle cannot apply stale state last.
+        if self._above_process is not None and self._above_process.poll() is None:
+            return GLib.SOURCE_CONTINUE
+        self._above_source = None
+        self._above_process = self._request_window_above(self, self._window_above)
+        return GLib.SOURCE_REMOVE
 
-    def _keep_window_above(self, window):
-        import subprocess
-
+    @staticmethod
+    def _x11_window_id(window):
         surface = window.get_surface()
         if surface is None:
-            return GLib.SOURCE_REMOVE
-
+            return None
         try:
             gi.require_version('GdkX11', '4.0')
             from gi.repository import GdkX11
-            if not isinstance(surface, GdkX11.X11Surface):
-                return GLib.SOURCE_REMOVE
-            xid = surface.get_xid()
+            if isinstance(surface, GdkX11.X11Surface):
+                return surface.get_xid()
         except (ValueError, ImportError):
-            return GLib.SOURCE_REMOVE
+            pass
+        return None
 
-        subprocess.Popen(
-            ['python3', '-c', self._KEEP_ABOVE_SCRIPT, str(xid)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+    def _request_window_above(self, window, above):
+        import subprocess
+        import sys
+
+        if not window.get_mapped():
+            return None
+        xid = self._x11_window_id(window)
+        if xid is None:
+            return None
+        try:
+            return subprocess.Popen(
+                [sys.executable, '-c', self._KEEP_ABOVE_SCRIPT, str(xid),
+                 '1' if above else '0'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            return None
+
+    def _keep_window_above(self, window):
+        # Compact handles remain floating even when the editor is unpinned.
+        self._request_window_above(window, True)
         return GLib.SOURCE_REMOVE
 
     def _is_dark_theme(self) -> bool:
@@ -448,7 +492,7 @@ xlib.XCloseDisplay(dpy)
 
         self._pin_btn = Gtk.ToggleButton(
             icon_name='view-pin-symbolic',
-            tooltip_text=_('Pin to top'),
+            tooltip_text=_('Pin in note list'),
         )
         self._pin_btn.add_css_class('flat')
         self._pin_btn.add_css_class('note-pin-button')
@@ -517,6 +561,14 @@ xlib.XCloseDisplay(dpy)
         box.set_margin_start(10)
         box.set_margin_end(10)
         box.set_size_request(220, -1)
+
+        # Window stacking and gallery sorting are intentionally independent.
+        above_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        above_row.append(Gtk.Label(label=_('Keep window above'), xalign=0, hexpand=True))
+        self._window_above_switch = Gtk.Switch(active=self._window_above)
+        self._window_above_switch.connect('notify::active', self._on_window_above_changed)
+        above_row.append(self._window_above_switch)
+        box.append(above_row)
 
         # Opacity slider
         opacity_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -1081,10 +1133,10 @@ xlib.XCloseDisplay(dpy)
             self._pin_btn.set_active(pinned)
             if pinned:
                 self._pin_btn.add_css_class('note-pin-active')
-                self._pin_btn.set_tooltip_text(_('Unpin'))
+                self._pin_btn.set_tooltip_text(_('Unpin from note list'))
             else:
                 self._pin_btn.remove_css_class('note-pin-active')
-                self._pin_btn.set_tooltip_text(_('Pin to top'))
+                self._pin_btn.set_tooltip_text(_('Pin in note list'))
         finally:
             self._updating_pin = False
 
@@ -2232,6 +2284,9 @@ xlib.XCloseDisplay(dpy)
         return Gdk.EVENT_PROPAGATE
 
     def do_close_request(self):
+        if self._above_source is not None:
+            GLib.source_remove(self._above_source)
+            self._above_source = None
         if self._focus_tick_id is not None:
             GLib.source_remove(self._focus_tick_id)
             self._focus_tick_id = None

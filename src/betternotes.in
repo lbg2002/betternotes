@@ -20,6 +20,9 @@ locale.textdomain('betternotes')
 gettext.install('betternotes', localedir)
 
 if __name__ == '__main__':
+    from betternotes.window_backend import configure_display_backend
+    configure_display_backend(os.environ)
+
     import gi
 
     gi.require_version('Gtk', '4.0')
