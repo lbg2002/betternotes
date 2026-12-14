@@ -34,7 +34,7 @@ class BetterNotesApp(Adw.Application):
         'desktop-bridge-changed': (GObject.SignalFlags.RUN_LAST, None, (bool,)),
     }
 
-    def __init__(self, version='0.7.1', **kwargs):
+    def __init__(self, version='0.7.2', **kwargs):
         super().__init__(
             application_id=APP_ID,
             flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
@@ -63,6 +63,7 @@ class BetterNotesApp(Adw.Application):
         # registered. The bridge is used from the application's main thread.
         self.island_bridge = IslandBridge(
             on_expand=self._on_island_expand,
+            on_direct_expand=self._on_island_direct_expand,
             on_complete_next=self._on_island_complete_next,
             on_open_home=self._on_island_open_home,
             on_reply=self._on_island_reply,
@@ -225,6 +226,12 @@ class BetterNotesApp(Adw.Application):
 
         if note_id in self._note_windows:
             win = self._note_windows[note_id]
+            if getattr(win, '_island_docked', False):
+                win._restore_from_island()
+                return win
+            if getattr(win, '_compact_window', None) is not None:
+                win._restore_from_compact()
+                return win
             if hasattr(win, 'restore_if_collapsed'):
                 win.restore_if_collapsed()
             elif hasattr(win, '_restore_from_compact'):
@@ -305,6 +312,17 @@ class BetterNotesApp(Adw.Application):
             self.island_bridge.undock_note(note_id)
         self.open_note(note_id)
         self.unmark_island_docked(note_id)
+
+    def _on_island_direct_expand(self, note_id):
+        if self._quitting:
+            return
+        win = self._note_windows.get(note_id)
+        if win is not None and win._island_docked:
+            # Shell owns the user-click focus timestamp and exact activation.
+            # Do not ask GTK for background activation (which may toast).
+            win._restore_from_island(shell_activation=True)
+        elif win is None:
+            self._on_island_expand(note_id)
 
     def start_task_focus(self, note_id: str, item_id: str, minutes: int) -> dict | None:
         if self._quitting or not isinstance(minutes, int):

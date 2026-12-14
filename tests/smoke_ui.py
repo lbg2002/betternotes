@@ -270,6 +270,23 @@ assert window.get_visible()
 assert not window._island_docked
 assert window._compact_window is None
 
+# A direct Shell request must restore the exact retained editor once, without GTK present.
+from unittest.mock import patch
+from betternotes.island_bridge import island_app_id
+retained = app.open_note(note.id)
+with patch.object(app.island_bridge, '_call', return_value=True):
+    assert retained._collapse_to_island()
+    assert not retained.get_visible()
+    with patch.object(retained, 'present', wraps=retained.present) as present:
+        for _ in range(2):
+            app.island_bridge._on_signal(None, None, None, None, 'DirectActivate',
+                GLib.Variant('(ss)', (island_app_id(note.id), 'expand')))
+        present.assert_not_called()
+    assert app._note_windows[note.id] is retained
+    assert retained.get_visible() and not retained._island_docked
+    assert not app.island_bridge.is_docked(note.id)
+retained.close()
+
 # Pin toggling and MainWindow kind filter + plan card rendering.
 assert app.toggle_note_pin(note.id) is True
 assert window._note.pinned is True

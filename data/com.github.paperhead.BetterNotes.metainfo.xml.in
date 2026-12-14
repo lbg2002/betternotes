@@ -48,6 +48,9 @@
   </screenshots>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.7.2" date="2026-12-14">
+      <description><p>Direct one-click restoration from Liquid Shell 3.1.1, avoiding duplicate GTK activation.</p></description>
+    </release>
     <release version="0.7.1" date="2026-12-14">
       <description><p>Improve GNOME 50 companion lifecycle, monitor identity readiness and remote action tests.</p></description>
     </release>

@@ -275,16 +275,19 @@ class NoteWindow(Adw.ApplicationWindow):
         self._sync_session_state()
         return True
 
-    def _restore_from_island(self, already_dismissed=False):
+    def _restore_from_island(self, already_dismissed=False, shell_activation=False):
         was_docked = self._island_docked
         self._island_docked = False
         if hasattr(self._app, 'unmark_island_docked'):
             self._app.unmark_island_docked(self._note.id)
+        if shell_activation:
+            self.set_visible(True)
+        else:
+            self.present()
         if was_docked and not already_dismissed:
             bridge = getattr(self._app, 'island_bridge', None)
             if bridge is not None:
                 bridge.undock_note(self._note.id)
-        self.present()
         self._sync_session_state()
 
     def _handle_island_lost(self):

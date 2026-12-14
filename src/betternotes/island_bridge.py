@@ -64,6 +64,7 @@ def build_island_payload(note, plan_items=None, translate=None) -> dict:
         'title': note.title or translate('Untitled Note'),
         'accentHex': COLOR_ACCENT_HEX.get(note.color, COLOR_ACCENT_HEX['yellow']),
         'priority': 78,
+        'directActivation': True,
         'updatedAtMs': int(time.time() * 1000),
         'kind': 'status',
         'actions': actions,
@@ -159,12 +160,13 @@ def build_due_alert_payload(note, item_text: str, due: str, translate=None) -> d
 class IslandBridge:
     def __init__(self, on_expand=None, on_complete_next=None, on_open_home=None,
                  on_reply=None, on_dismissed=None, on_service_lost=None,
-                 on_finish_focus=None, on_cancel_focus=None):
+                 on_finish_focus=None, on_cancel_focus=None, on_direct_expand=None):
         self._note_actions = {'expand': on_expand, 'complete_next': on_complete_next}
         self._focus_actions = {
             'expand': on_expand, 'finish_focus': on_finish_focus, 'cancel_focus': on_cancel_focus,
         }
         self._on_cancel_focus = on_cancel_focus
+        self._on_direct_expand = on_direct_expand
         self._on_open_home = on_open_home
         self._on_reply = on_reply
         self._on_dismissed = on_dismissed
@@ -187,7 +189,7 @@ class IslandBridge:
 
             self._connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
             flags = Gio.DBusSignalFlags.NONE
-            for signal in ('ActionInvoked', 'ActivityDismissed', 'ReplySubmitted'):
+            for signal in ('ActionInvoked', 'DirectActivate', 'ActivityDismissed', 'ReplySubmitted'):
                 self._subscriptions.append(self._connection.signal_subscribe(
                     ISLAND_BUS_NAME, ISLAND_INTERFACE, signal, ISLAND_OBJECT_PATH,
                     None, flags, self._on_signal,
@@ -313,6 +315,13 @@ class IslandBridge:
             return
 
         app_id, value = args
+        if signal == 'DirectActivate':
+            note_id = note_id_from_app_id(app_id)
+            if note_id and value == 'expand' and self.is_docked(note_id):
+                callback = self._on_direct_expand or self._note_actions.get('expand')
+                if callback:
+                    callback(note_id)
+            return
         if note_id := focus_note_id_from_app_id(app_id):
             if signal == 'ActionInvoked':
                 if callback := self._focus_actions.get(value):

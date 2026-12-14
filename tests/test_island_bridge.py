@@ -34,6 +34,7 @@ class IslandPayloadTests(unittest.TestCase):
             payload = build_island_payload(note, translate=lambda message: message)
         self.assertEqual(payload, {
             'desktopEntry': 'com.github.paperhead.BetterNotes',
+            'directActivation': True,
             'title': 'Untitled Note', 'accentHex': '#63B3FF', 'priority': 78,
             'updatedAtMs': 42125, 'kind': 'status', 'subtitle': 'First line',
             'body': 'First line\nSecond\nThird',
@@ -122,6 +123,21 @@ class IslandBridgeTests(unittest.TestCase):
         self.home.assert_called_once_with()
         self.reply.assert_called_once_with('abc', '写论文')
 
+    def test_direct_expand_dispatch_only_for_docked_note(self):
+        direct = Mock()
+        self.bridge._on_direct_expand = direct
+        self.signal('DirectActivate', island_app_id('abc'), 'expand')
+        direct.assert_not_called()
+        with patch.object(self.bridge, '_call', return_value=True):
+            self.bridge.dock_note(make_note())
+            self.signal('DirectActivate', island_app_id('abc'), 'complete_next')
+            self.signal('DirectActivate', 'other-app', 'expand')
+            self.signal('DirectActivate', island_app_id('abc'), 'expand')
+            self.bridge.undock_note('abc')
+            self.signal('DirectActivate', island_app_id('abc'), 'expand')
+        direct.assert_called_once_with('abc')
+        self.expand.assert_not_called()
+
     def test_dismissal_and_service_loss(self):
         with patch.object(self.bridge, '_call', return_value=True):
             for note_id in ('abc', 'other'):
@@ -142,7 +158,7 @@ class IslandBridgeTests(unittest.TestCase):
 
     def test_bus_calls_and_subscription_cleanup(self):
         connection = Mock()
-        connection.signal_subscribe.side_effect = range(1, 5)
+        connection.signal_subscribe.side_effect = range(1, 6)
         connection.call_sync.return_value = GLib.Variant('(b)', (True,))
         note = make_note('hello')
         with patch.object(Gio, 'bus_get_sync', return_value=connection) as get_bus:
@@ -162,7 +178,7 @@ class IslandBridgeTests(unittest.TestCase):
         get_bus.assert_called_once_with(Gio.BusType.SESSION, None)
         subscriptions = [call.args for call in connection.signal_subscribe.call_args_list]
         self.assertEqual([args[2] for args in subscriptions],
-                         ['ActionInvoked', 'ActivityDismissed', 'ReplySubmitted', 'NameOwnerChanged'])
+                         ['ActionInvoked', 'DirectActivate', 'ActivityDismissed', 'ReplySubmitted', 'NameOwnerChanged'])
         self.assertEqual(subscriptions[-1][4], ISLAND_BUS_NAME)
         owner, upsert, _, _, clear, *_ = [call.args for call in connection.call_sync.call_args_list]
         self.assertEqual((owner[3], owner[4].unpack(), owner[7]),
@@ -175,7 +191,7 @@ class IslandBridgeTests(unittest.TestCase):
         self.assertEqual(upsert[7], 1000)
         self.assertEqual((clear[3], clear[4].unpack()), ('ClearActivity', (app_id,)))
         self.assertEqual([call.args[0] for call in connection.signal_unsubscribe.call_args_list],
-                         [1, 2, 3, 4])
+                         [1, 2, 3, 4, 5])
         self.assertEqual(self.bridge.docked_ids(), set())
 
     def test_bus_unavailable(self):
