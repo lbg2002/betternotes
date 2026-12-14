@@ -48,14 +48,14 @@ jobs:
           rm -rf "$DATA_HOME"
       - name: Build thin DEB
         env:
-          EXPECTED_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v0.6.1 restore window pinning') && 'v0.6.1') || '' }}
+          EXPECTED_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.6.1-window-pinning') && 'v0.6.1') || '' }}
         run: dist/debian/build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: pinplan-notes-deb
           path: '*.deb'
       - name: Publish stable release
-        if: github.event_name == 'push' && (github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v0.6.1 restore window pinning')))
+        if: github.event_name == 'push' && (github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.6.1-window-pinning')))
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.6.1' }}
