@@ -10,6 +10,7 @@ gi.require_version('Adw', '1')
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from betternotes.constants import APP_ID
+from betternotes.desktop_policy import BRIDGE_NAME
 from betternotes.i18n import _
 from betternotes.island_bridge import IslandBridge
 from betternotes.note_store import NoteStore
@@ -30,9 +31,10 @@ class BetterNotesApp(Adw.Application):
         'note-trashed': (GObject.SignalFlags.RUN_LAST, None, (str,)),
         'note-restored': (GObject.SignalFlags.RUN_LAST, None, (str,)),
         'note-deleted': (GObject.SignalFlags.RUN_LAST, None, (str,)),
+        'desktop-bridge-changed': (GObject.SignalFlags.RUN_LAST, None, (bool,)),
     }
 
-    def __init__(self, version='0.6.1', **kwargs):
+    def __init__(self, version='0.7.0', **kwargs):
         super().__init__(
             application_id=APP_ID,
             flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
@@ -47,10 +49,16 @@ class BetterNotesApp(Adw.Application):
         self._focus_sessions = {}
         self._session_restored = False
         self._quitting = False
+        self.desktop_bridge_available = False
+        self._desktop_watch = None
 
     def do_startup(self):
         Adw.Application.do_startup(self)
         self.store = NoteStore()
+        self._desktop_watch = Gio.bus_watch_name(
+            Gio.BusType.SESSION, BRIDGE_NAME, Gio.BusNameWatcherFlags.NONE,
+            lambda *_: self._desktop_bridge_changed(True),
+            lambda *_: self._desktop_bridge_changed(False))
         # Gio dispatches subscriptions on the GLib context where they are
         # registered. The bridge is used from the application's main thread.
         self.island_bridge = IslandBridge(
@@ -70,6 +78,17 @@ class BetterNotesApp(Adw.Application):
         # Lightweight reminder checks only while the application is running.
         GLib.timeout_add_seconds(10, self._check_due_tasks, False)
         GLib.timeout_add_seconds(900, self._check_due_tasks, True)
+
+    def _desktop_bridge_changed(self, available):
+        if self.desktop_bridge_available != available:
+            self.desktop_bridge_available = available
+            self.emit('desktop-bridge-changed', available)
+
+    def do_shutdown(self):
+        if self._desktop_watch is not None:
+            Gio.bus_unwatch_name(self._desktop_watch)
+            self._desktop_watch = None
+        Adw.Application.do_shutdown(self)
 
     def _load_css(self):
         css_provider = Gtk.CssProvider()

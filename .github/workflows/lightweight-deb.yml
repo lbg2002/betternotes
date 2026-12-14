@@ -23,6 +23,11 @@ jobs:
           python3 -m compileall -q src/betternotes
           glib-compile-schemas --strict --dry-run data/
           PYTHONPATH=src /usr/bin/python3 -m unittest discover -s tests -v
+      - name: Validate GNOME companion and geometry
+        run: |
+          node --input-type=module --check < data/gnome-shell/pinplan-desktop@lbg2002.github.io/extension.js
+          node tests/test_desktop_geometry.mjs
+          python3 -m json.tool data/gnome-shell/pinplan-desktop@lbg2002.github.io/metadata.json >/dev/null
       - name: Validate README screenshot assets
         run: |
           python3 - <<'PY'
@@ -48,20 +53,21 @@ jobs:
           rm -rf "$DATA_HOME"
       - name: Build thin DEB
         env:
-          EXPECTED_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.6.1-window-pinning') && 'v0.6.1') || '' }}
+          EXPECTED_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.7.0-native-wayland') && 'v0.7.0') || '' }}
         run: dist/debian/build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: pinplan-notes-deb
           path: '*.deb'
       - name: Publish stable release
-        if: github.event_name == 'push' && (github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.6.1-window-pinning')))
+        if: github.event_name == 'push' && (github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.7.0-native-wayland')))
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.6.1' }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.7.0' }}
           target_commitish: ${{ github.sha }}
-          name: PinPlan Notes ${{ github.ref_type == 'tag' && github.ref_name || 'v0.6.1' }}
-          make_latest: true
+          name: PinPlan Notes ${{ github.ref_type == 'tag' && github.ref_name || 'v0.7.0' }}
+          prerelease: ${{ (github.ref_type == 'tag' && github.ref_name == 'v0.7.0') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.7.0-native-wayland')) }}
+          make_latest: ${{ !((github.ref_type == 'tag' && github.ref_name == 'v0.7.0') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release-v0.7.0-native-wayland'))) }}
           fail_on_unmatched_files: true
           files: '*.deb'
           body_path: RELEASE_NOTES.md

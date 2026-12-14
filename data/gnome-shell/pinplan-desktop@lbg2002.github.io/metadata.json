@@ -1,0 +1,13 @@
+{
+  "uuid": "pinplan-desktop@lbg2002.github.io",
+  "name": "PinPlan Desktop",
+  "description": "Native Wayland window pinning and placement for PinPlan Notes only",
+  "shell-version": [
+    "46",
+    "47",
+    "48",
+    "49",
+    "50"
+  ],
+  "url": "https://github.com/lbg2002/betternotes"
+}

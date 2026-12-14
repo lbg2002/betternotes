@@ -37,3 +37,10 @@ if find_program('glib-compile-resources', required: false).found()
     source_dir: 'resources',
   )
 endif
+
+install_data(
+  'gnome-shell/pinplan-desktop@lbg2002.github.io/metadata.json',
+  'gnome-shell/pinplan-desktop@lbg2002.github.io/extension.js',
+  'gnome-shell/pinplan-desktop@lbg2002.github.io/geometry.js',
+  install_dir: get_option('datadir') / 'gnome-shell/extensions/pinplan-desktop@lbg2002.github.io',
+)

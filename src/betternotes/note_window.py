@@ -13,6 +13,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 from betternotes.auto_save import AutoSave
 from betternotes.colors import COLOR_NAMES
 from betternotes.constants import APP_ID
+from betternotes.desktop_policy import install_action, load_policy, save_policy, update_action
 from betternotes.i18n import _
 from betternotes.rich_text_serializer import (
     COLOR_TAGS,
@@ -44,7 +45,7 @@ _BLOCK_TAG_NAMES = ('h1', 'h2', 'quote', 'bullet', 'ordered')
 _ORDERED_LINE_RE = re.compile(r'^(\d+)\.\s+')
 
 
-class CompactNoteWindow(Gtk.Window):
+class CompactNoteWindow(Gtk.ApplicationWindow):
     """Small, independent always-on-top handle for a hidden note editor.
 
     The editor stays alive (and retains its size, scroll position and text).
@@ -56,6 +57,8 @@ class CompactNoteWindow(Gtk.Window):
         super().__init__(application=original._app, decorated=False, resizable=False)
         self._original = original
         self._shape = shape if shape in ('ball', 'pill') else 'ball'
+        self._desktop_action = install_action(
+            self, original._note.id, self._shape, True, original._window_sticky)
         self._drag_started = False
         self._drag_moving = False
         self.add_css_class('pinplan-compact-window')
@@ -135,7 +138,7 @@ class CompactNoteWindow(Gtk.Window):
             self._original._restore_from_compact()
 
 
-class NoteWindow(Adw.Window):
+class NoteWindow(Adw.ApplicationWindow):
 
     def __init__(self, application, note, **kwargs):
         super().__init__(
@@ -147,9 +150,10 @@ class NoteWindow(Adw.Window):
         self._updating_toolbar = False
         self._updating_pin = False
         # Window stacking is independent from the gallery's persisted pin.
-        self._window_above = True
-        self._above_source = None
-        self._above_process = None
+        self._window_above, self._window_sticky = load_policy(
+            application._get_settings(), note.id)
+        self._desktop_action = install_action(
+            self, note.id, 'expanded', self._window_above, self._window_sticky)
         self._compact_window = None
         self._compact_closing = False
         self._island_docked = False
@@ -190,134 +194,34 @@ class NoteWindow(Adw.Window):
             'notify::dark', self._on_theme_changed,
         )
 
-        # Keep note windows always on top via _NET_WM_STATE_ABOVE.
-        self.connect('map', self._on_map_keep_above)
+        self._desktop_bridge_handler = self._app.connect(
+            'desktop-bridge-changed', self._desktop_bridge_changed)
+        self._desktop_bridge_changed(self._app, self._app.desktop_bridge_available)
 
-    # Standalone Python script that opens its own X connection and sends
-    # the proper EWMH ClientMessage to request always-on-top from the WM.
-    _KEEP_ABOVE_SCRIPT = '''
-import ctypes, ctypes.util, sys, os
-xid = int(sys.argv[1])
-above = sys.argv[2] == '1'
-xlib = ctypes.cdll.LoadLibrary(ctypes.util.find_library("X11"))
-xlib.XOpenDisplay.restype = ctypes.c_void_p
-xlib.XOpenDisplay.argtypes = [ctypes.c_char_p]
-dpy = xlib.XOpenDisplay(os.environ.get("DISPLAY","").encode() or None)
-if not dpy:
-    sys.exit(1)
-xlib.XInternAtom.restype = ctypes.c_ulong
-xlib.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
-xlib.XDefaultRootWindow.restype = ctypes.c_ulong
-xlib.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
-wm_state = xlib.XInternAtom(dpy, b"_NET_WM_STATE", False)
-wm_above = xlib.XInternAtom(dpy, b"_NET_WM_STATE_ABOVE", False)
-root = xlib.XDefaultRootWindow(dpy)
-# XClientMessageEvent: use ctypes Structure for correct layout
-class XClientMessageEvent(ctypes.Structure):
-    _fields_ = [
-        ("type", ctypes.c_int),
-        ("serial", ctypes.c_ulong),
-        ("send_event", ctypes.c_int),
-        ("display", ctypes.c_void_p),
-        ("window", ctypes.c_ulong),
-        ("message_type", ctypes.c_ulong),
-        ("format", ctypes.c_int),
-        ("data", ctypes.c_long * 5),
-    ]
-class XEvent(ctypes.Union):
-    _fields_ = [
-        ("xclient", XClientMessageEvent),
-        ("pad", ctypes.c_char * 192),
-    ]
-ev = XEvent()
-ev.xclient.type = 33  # ClientMessage
-ev.xclient.serial = 0
-ev.xclient.send_event = 1
-ev.xclient.display = dpy
-ev.xclient.window = xid
-ev.xclient.message_type = wm_state
-ev.xclient.format = 32
-ev.xclient.data[0] = 1 if above else 0  # ADD or REMOVE
-ev.xclient.data[1] = wm_above
-ev.xclient.data[2] = 0
-ev.xclient.data[3] = 1  # source: application
-ev.xclient.data[4] = 0
-mask = (1 << 20) | (1 << 19)  # SubstructureRedirect | SubstructureNotify
-xlib.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.POINTER(XEvent)]
-xlib.XSendEvent.restype = ctypes.c_int
-xlib.XSendEvent(dpy, root, False, mask, ctypes.byref(ev))
-xlib.XFlush.argtypes = [ctypes.c_void_p]
-xlib.XFlush(dpy)
-xlib.XCloseDisplay.argtypes = [ctypes.c_void_p]
-xlib.XCloseDisplay(dpy)
-'''
-
-    def _on_map_keep_above(self, widget):
-        supported = self._x11_window_id(self) is not None
-        self._window_above_switch.set_sensitive(supported)
-        self._window_above_switch.set_tooltip_text(
-            None if supported else _('Window pinning requires X11/XWayland'))
-        if supported:
-            self._schedule_window_above()
+    def _desktop_bridge_changed(self, app, available):
+        message = None if available else _('Enable the PinPlan GNOME extension for desktop positioning')
+        # Preferences remain editable even when the companion is disabled.
+        for switch in (self._window_above_switch, self._window_sticky_switch):
+            switch.set_tooltip_text(message)
+        self._desktop_status.set_visible(not available)
 
     def _on_window_above_changed(self, switch, pspec):
         self._window_above = switch.get_active()
-        if self.get_mapped():
-            self._schedule_window_above()
+        self._update_desktop_policy()
 
-    def _schedule_window_above(self):
-        # Coalesce rapid changes and wait for the WM to manage new windows.
-        if self._above_source is not None:
-            GLib.source_remove(self._above_source)
-        self._above_source = GLib.timeout_add(250, self._apply_always_on_top)
+    def _on_window_sticky_changed(self, switch, pspec):
+        self._window_sticky = switch.get_active()
+        self._update_desktop_policy()
 
-    def _apply_always_on_top(self):
-        if not self.get_mapped():
-            self._above_source = None
-            return GLib.SOURCE_REMOVE
-        # Serialize X requests so a rapid toggle cannot apply stale state last.
-        if self._above_process is not None and self._above_process.poll() is None:
-            return GLib.SOURCE_CONTINUE
-        self._above_source = None
-        self._above_process = self._request_window_above(self, self._window_above)
-        return GLib.SOURCE_REMOVE
-
-    @staticmethod
-    def _x11_window_id(window):
-        surface = window.get_surface()
-        if surface is None:
-            return None
-        try:
-            gi.require_version('GdkX11', '4.0')
-            from gi.repository import GdkX11
-            if isinstance(surface, GdkX11.X11Surface):
-                return surface.get_xid()
-        except (ValueError, ImportError):
-            pass
-        return None
-
-    def _request_window_above(self, window, above):
-        import subprocess
-        import sys
-
-        if not window.get_mapped():
-            return None
-        xid = self._x11_window_id(window)
-        if xid is None:
-            return None
-        try:
-            return subprocess.Popen(
-                [sys.executable, '-c', self._KEEP_ABOVE_SCRIPT, str(xid),
-                 '1' if above else '0'],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-        except OSError:
-            return None
-
-    def _keep_window_above(self, window):
-        # Compact handles remain floating even when the editor is unpinned.
-        self._request_window_above(window, True)
-        return GLib.SOURCE_REMOVE
+    def _update_desktop_policy(self):
+        save_policy(self._app._get_settings(), self._note.id,
+                    self._window_above, self._window_sticky)
+        update_action(self._desktop_action, self._note.id, 'expanded',
+                      self._window_above, self._window_sticky)
+        if self._compact_window is not None:
+            compact = self._compact_window
+            update_action(compact._desktop_action, self._note.id, compact._shape,
+                          True, self._window_sticky)
 
     def _is_dark_theme(self) -> bool:
         return bool(self._style_manager and self._style_manager.get_dark())
@@ -352,7 +256,6 @@ xlib.XCloseDisplay(dpy)
         compact = CompactNoteWindow(self, shape)
         self._compact_closing = False
         self._compact_window = compact
-        compact.connect('map', self._on_compact_mapped)
         compact.connect('close-request', self._on_compact_close_requested)
         self.set_visible(False)
         compact.present()
@@ -420,9 +323,6 @@ xlib.XCloseDisplay(dpy)
             prefix = '\n' if self._buffer.get_char_count() > 0 else ''
             self._buffer.insert(end_iter, prefix + clean)
             self._save_note()
-
-    def _on_compact_mapped(self, window):
-        GLib.timeout_add(250, self._keep_window_above, window)
 
     def _on_compact_close_requested(self, compact):
         if not self._compact_closing and self._compact_window is compact:
@@ -569,6 +469,16 @@ xlib.XCloseDisplay(dpy)
         self._window_above_switch.connect('notify::active', self._on_window_above_changed)
         above_row.append(self._window_above_switch)
         box.append(above_row)
+
+        sticky_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        sticky_row.append(Gtk.Label(label=_('Show on all workspaces'), xalign=0, hexpand=True))
+        self._window_sticky_switch = Gtk.Switch(active=self._window_sticky)
+        self._window_sticky_switch.connect('notify::active', self._on_window_sticky_changed)
+        sticky_row.append(self._window_sticky_switch)
+        box.append(sticky_row)
+        self._desktop_status = Gtk.Label(label=_('Enable the PinPlan GNOME extension for desktop positioning'), wrap=True, xalign=0, max_width_chars=34)
+        self._desktop_status.add_css_class('dim-label')
+        box.append(self._desktop_status)
 
         # Opacity slider
         opacity_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -2284,9 +2194,9 @@ xlib.XCloseDisplay(dpy)
         return Gdk.EVENT_PROPAGATE
 
     def do_close_request(self):
-        if self._above_source is not None:
-            GLib.source_remove(self._above_source)
-            self._above_source = None
+        if getattr(self, '_desktop_bridge_handler', None):
+            self._app.disconnect(self._desktop_bridge_handler)
+            self._desktop_bridge_handler = None
         if self._focus_tick_id is not None:
             GLib.source_remove(self._focus_tick_id)
             self._focus_tick_id = None

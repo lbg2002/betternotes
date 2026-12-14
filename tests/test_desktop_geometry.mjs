@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const source=readFileSync(new URL('../data/gnome-shell/pinplan-desktop@lbg2002.github.io/geometry.js',import.meta.url),'utf8');
+const {capture,restore,chooseMonitor,valid}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+const area={x:-1080,y:32,width:1080,height:1888},rect={x:-700,y:500,width:400,height:500};
+const saved=capture(rect,area,'connector:HDMI-1');
+assert(valid(saved));
+assert.deepEqual(restore(saved,area,rect),{x:-700,y:500});
+assert.equal(chooseMonitor(saved,[{index:0,key:'connector:DP-1'},{index:1,key:'connector:HDMI-1'}],0),1);
+assert.equal(chooseMonitor(saved,[{index:0,key:'connector:DP-1'}],0),0);
+assert.deepEqual(restore({x:1,y:1},{x:0,y:0,width:300,height:300},{width:400,height:500}),{x:0,y:0});
+assert(!valid({monitor:'x',x:NaN,y:0}));
+console.log('Geometry: negative coordinates, monitor identity, fallback and bounds passed');

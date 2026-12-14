@@ -34,19 +34,17 @@ note = app.store.create_note(title='Test Plan', kind='plan', color='blue')
 window = NoteWindow(application=app, note=note)
 window.present()
 assert wait_for(lambda: window.get_surface() is not None)
-# Real EWMH state under the CI Openbox window manager, not just button CSS.
-def is_above(win):
-    return bool(win.get_surface().get_state() & Gdk.ToplevelState.ABOVE)
-
-assert wait_for(lambda: is_above(window)), 'Opened plan must float above'
-assert not app.store.get_note(note.id).pinned, 'Gallery pin remains independent'
+# Test the actual exported GTK action contract; native Shell placement is a
+# separate GNOME/Wayland integration test, not an Xvfb assertion.
+assert window.get_action_state('pinplan-desktop').unpack() == (note.id, 'expanded', True, False)
+assert not app.store.get_note(note.id).pinned
 window._window_above_switch.set_active(False)
-assert wait_for(lambda: not is_above(window)), 'Window unpin must remove ABOVE'
+window._window_sticky_switch.set_active(True)
+assert window.get_action_state('pinplan-desktop').unpack() == (note.id, 'expanded', False, True)
+window.change_action_state('pinplan-desktop', GLib.Variant('(ssbb)', (note.id, 'expanded', True, False)))
+assert window.get_action_state('pinplan-desktop').unpack() == (note.id, 'expanded', False, True)
 window._window_above_switch.set_active(True)
-assert wait_for(lambda: is_above(window)), 'Window pin must restore ABOVE'
-window._window_above_switch.set_active(False)
-window._window_above_switch.set_active(True)
-assert wait_for(lambda: is_above(window)), 'Rapid toggle must leave latest state'
+window._window_sticky_switch.set_active(False)
 assert hasattr(window, '_plan_box')
 assert window._plan_progress.get_parent().has_css_class('plan-footer-summary')
 assert window._plan_fold.get_label() is None
@@ -129,7 +127,7 @@ assert elapsed < 0.5, f'Collapse blocked for {elapsed:.3f}s'
 assert window._compact_window is not None
 assert not window.get_visible(), 'Full note should hide on first click'
 ball = window._compact_window
-assert wait_for(lambda: ball.get_surface() is not None and is_above(ball)), 'Compact handle must float above'
+assert ball.get_action_state('pinplan-desktop').unpack() == (note.id, 'ball', True, False)
 assert ball._shape == 'ball'
 assert ball.get_visible()
 assert ball.get_opacity() == 1.0

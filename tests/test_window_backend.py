@@ -1,27 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import unittest
-from betternotes.window_backend import configure_display_backend
+from gi.repository import Gio
+from betternotes.desktop_policy import load_policy
 
 
-class DisplayBackendTests(unittest.TestCase):
-    def test_wayland_with_xwayland(self):
-        env = {'DISPLAY': ':0', 'WAYLAND_DISPLAY': 'wayland-0'}
-        configure_display_backend(env)
-        self.assertEqual(env['GDK_BACKEND'], 'x11,wayland')
+class DesktopPolicyTests(unittest.TestCase):
+    def test_missing_schema_defaults(self):
+        self.assertEqual(load_policy(None, 'note'), (True, False))
 
-    def test_session_type_detection(self):
-        env = {'DISPLAY': ':1', 'XDG_SESSION_TYPE': 'wayland'}
-        configure_display_backend(env)
-        self.assertEqual(env['GDK_BACKEND'], 'x11,wayland')
-
-    def test_explicit_override(self):
-        env = {'DISPLAY': ':0', 'WAYLAND_DISPLAY': 'wayland-0',
-               'GDK_BACKEND': 'wayland'}
-        configure_display_backend(env)
-        self.assertEqual(env['GDK_BACKEND'], 'wayland')
-
-    def test_other_sessions_unchanged(self):
-        for env in ({}, {'DISPLAY': ':0'}, {'WAYLAND_DISPLAY': 'wayland-0'}):
-            before = dict(env)
-            configure_display_backend(env)
-            self.assertEqual(env, before)
+    def test_defaults_without_policy_key(self):
+        # Missing schema must not break editing on older installs.
+        settings = Gio.Settings.new('org.gnome.desktop.interface') if (
+            Gio.SettingsSchemaSource.get_default().lookup('org.gnome.desktop.interface', True)
+        ) else None
+        self.assertEqual(load_policy(settings, 'note'), (True, False))

@@ -13,7 +13,7 @@ betternotes_sources = files(
   'betternotes/island_bridge.py',
   'betternotes/main_window.py',
   'betternotes/note_window.py',
-  'betternotes/window_backend.py',
+  'betternotes/desktop_policy.py',
   'betternotes/note_card.py',
   'betternotes/note.py',
   'betternotes/note_store.py',

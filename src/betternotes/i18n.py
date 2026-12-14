@@ -149,6 +149,8 @@ ZH = {
   "Pin in note list": "在便签列表中置顶",
   "Unpin from note list": "取消便签列表置顶",
   "Keep window above": "窗口始终置顶",
+  "Show on all workspaces": "在所有工作区显示",
+  "Enable the PinPlan GNOME extension for desktop positioning": "启用轻笺 GNOME 扩展后可使用桌面置顶与位置记忆",
   "Window pinning requires X11/XWayland": "窗口置顶需要 X11/XWayland",
   "Unpin": "取消置顶",
   "Pinned": "已置顶",
