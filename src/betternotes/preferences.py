@@ -22,7 +22,6 @@ class PreferencesWindow(Adw.PreferencesDialog):
         self.set_title(_('Preferences'))
 
         self._version = version
-        self._latest_release = None
         self._settings = None
         self._resetting_font = False
         schema_source = Gio.SettingsSchemaSource.get_default()
@@ -41,16 +40,8 @@ class PreferencesWindow(Adw.PreferencesDialog):
         self._check_button = Gtk.Button(label=_('Check for updates'), valign=Gtk.Align.CENTER)
         self._check_button.set_sensitive(self._version != 'dev')
         self._check_button.connect('clicked', self._check_updates)
-        self._install_button = Gtk.Button(label=_('Install update'), valign=Gtk.Align.CENTER)
-        self._install_button.set_visible(False)
-        self._install_button.connect('clicked', self._install_update)
         self._update_row.add_suffix(self._check_button)
-        self._update_row.add_suffix(self._install_button)
         group.add(self._update_row)
-
-        releases = Gtk.LinkButton(uri=updates.REPOSITORY + '/releases',
-                                  label=_('GitHub Releases'), halign=Gtk.Align.START)
-        group.add(releases)
         page.add(group)
         self.add(page)
 
@@ -67,7 +58,7 @@ class PreferencesWindow(Adw.PreferencesDialog):
 
     def _check_updates(self, button):
         self._check_button.set_sensitive(False)
-        self._install_button.set_visible(False)
+        self._update_row.set_tooltip_text(None)
         self._update_row.set_subtitle(_('Checking GitHub for updates…'))
         self._run_update_task(self._find_update, self._show_update,
                               _('Could not check for updates'))
@@ -77,21 +68,43 @@ class PreferencesWindow(Adw.PreferencesDialog):
         return release, release is not None and updates.can_install_update()
 
     def _show_update(self, result):
-        self._latest_release, can_install = result
+        release, can_install = result
         self._check_button.set_sensitive(True)
-        if self._latest_release is None:
+        if release is None:
             self._update_row.set_subtitle(_('You are up to date.'))
             return
-        label = _('Version %s is available.') % self._latest_release.version
-        if not can_install:
-            label += ' ' + _('Open GitHub Releases to download it.')
-        self._update_row.set_subtitle(label)
-        self._install_button.set_visible(can_install)
+        title = _('Version %s is available.') % release.version
+        self._update_row.set_subtitle(title)
+        if not self.get_root():
+            return
+        dialog = Adw.AlertDialog(heading=title, body=f'{self._version} → {release.version}')
+        notes = Gtk.Label(label=release.notes or _('No release notes provided.'),
+                          wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                          selectable=True, xalign=0, max_width_chars=48)
+        scroll = Gtk.ScrolledWindow(child=notes, propagate_natural_height=True,
+                                    max_content_height=260,
+                                    hscrollbar_policy=Gtk.PolicyType.NEVER)
+        dialog.set_extra_child(scroll)
+        dialog.add_response('later', _('Later'))
+        dialog.set_close_response('later')
+        if can_install:
+            dialog.add_response('install', _('Update now'))
+            dialog.set_response_appearance('install', Adw.ResponseAppearance.SUGGESTED)
+        else:
+            dialog.set_body(_('Use your software manager to update this installation.'))
+            dialog.add_response('details', _('GitHub Releases'))
 
-    def _install_update(self, button):
-        release = self._latest_release
+        def respond(widget, response):
+            if response == 'install' and can_install:
+                self._install_update(release)
+            elif response == 'details':
+                Gtk.UriLauncher(uri=updates.REPOSITORY + '/releases').launch(self.get_root(), None, None)
+
+        dialog.connect('response', respond)
+        dialog.present(self)
+
+    def _install_update(self, release):
         self._check_button.set_sensitive(False)
-        self._install_button.set_sensitive(False)
         self._update_row.set_subtitle(_('Downloading and installing…'))
         self._run_update_task(lambda: updates.install_update(release), self._update_installed,
                               _('Could not install the update'))
@@ -99,17 +112,14 @@ class PreferencesWindow(Adw.PreferencesDialog):
     def _update_installed(self, installed):
         if installed:
             self._update_row.set_subtitle(_('Update installed. Quit and reopen PinPlan.'))
-            self._install_button.set_visible(False)
         else:
             self._update_row.set_subtitle(_('Installation canceled.'))
             self._check_button.set_sensitive(True)
-            self._install_button.set_sensitive(True)
 
     def _update_failed(self, message, detail):
         self._update_row.set_subtitle(message)
         self._update_row.set_tooltip_text(detail)
         self._check_button.set_sensitive(True)
-        self._install_button.set_sensitive(True)
 
     def _build_ui(self):
         # General page

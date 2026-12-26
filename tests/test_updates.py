@@ -25,6 +25,21 @@ class UpdateTests(unittest.TestCase):
         self.assertIsNone(updates.select_release(self.data, '0.4.10'))
         self.assertIsNone(updates.select_release(self.data, '0.5.0'))
 
+    def test_notes_belong_to_selected_release(self):
+        self.data['body'] = '  修复同步问题\n<b>plain text</b> '
+        self.assertEqual(updates.select_release(self.data, '0.4.9').notes,
+                         '修复同步问题\n<b>plain text</b>')
+        self.data['body'] = None
+        self.assertEqual(updates.select_release(self.data, '0.4.9').notes, '')
+
+    def test_authorization_cancel_is_not_success(self):
+        release = updates.select_release(self.data, '0.4.9')
+        with patch.object(updates, 'open_github', return_value=BytesIO(b'package')):
+            with patch.object(updates.subprocess, 'run') as installer:
+                installer.return_value.returncode = 126
+                self.assertFalse(updates.install_update(release))
+                installer.assert_called_once()
+
     def test_rejects_prerelease_and_unverified_asset(self):
         with self.assertRaises(ValueError):
             updates.select_release(dict(self.data, prerelease=True), '0.4.9')

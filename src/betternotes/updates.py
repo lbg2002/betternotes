@@ -22,6 +22,7 @@ class Release:
     name: str
     url: str
     sha256: str
+    notes: str = ''
 
 
 def version_parts(version):
@@ -43,7 +44,9 @@ def select_release(data, current):
         digest = asset.get('digest') or ''
         if (asset.get('name') == name and asset.get('browser_download_url') == url
                 and re.fullmatch(r'sha256:[0-9a-f]{64}', digest)):
-            return Release(version, name, url, digest.removeprefix('sha256:'))
+            notes = data.get('body')
+            return Release(version, name, url, digest.removeprefix('sha256:'),
+                           notes.strip() if isinstance(notes, str) else '')
     raise ValueError('Release is missing a verified Debian package')
 
 
