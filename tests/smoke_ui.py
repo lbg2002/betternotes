@@ -237,7 +237,28 @@ prefs = PreferencesWindow(version=app.version)
 assert prefs._check_button.get_sensitive()
 prefs._show_update((None, False))
 assert prefs._update_row.get_subtitle()
-assert not prefs._install_button.get_visible()
+assert prefs._check_button.get_sensitive()
+# The install action lives in the release dialog. Verify both choices without
+# launching a package manager or requiring a real GitHub release.
+from betternotes.updates import Release
+from unittest.mock import patch
+candidate = Release("9.9.9", "test.deb", "https://example.invalid", "0"*64, "Fix <layout>")
+with patch.object(PreferencesWindow, 'get_root', return_value=window), \
+        patch('betternotes.preferences.Adw.AlertDialog') as dialog_type, \
+        patch.object(prefs, '_install_update') as install:
+    prefs._show_update((candidate, True))
+    dialog = dialog_type.return_value
+    responses = [call.args[0] for call in dialog.add_response.call_args_list]
+    assert responses == ['later', 'install']
+    child = dialog.set_extra_child.call_args.args[0].get_child()
+    label = child if hasattr(child, 'get_text') else child.get_child()
+    assert label.get_text() == candidate.notes
+    respond = dialog.connect.call_args.args[1]
+    respond(dialog, 'later')
+    install.assert_not_called()
+    prefs._show_update((candidate, True))
+    dialog.connect.call_args.args[1](dialog, 'install')
+    install.assert_called_once_with(candidate)
 assert prefs._font_button.get_font_desc() is not None
 settings.set_int('font-size', 20)
 settings.set_string('font-family', 'Noto Sans CJK SC')
